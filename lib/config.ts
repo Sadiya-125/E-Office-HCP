@@ -23,8 +23,12 @@ export const INBOX_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.en
 export const DB_PATH = path.join(DATA_DIR, "requisitions.db");
 /** Tesseract language data is downloaded here once, then OCR runs fully offline. */
 export const OCR_CACHE_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.OCR_CACHE_DIR ?? defaultDir(".ocr-cache", "ocr-cache"));
-/** Largest request body the host accepts (Vercel functions reject bodies over 4.5 MB). */
-export const MAX_REQUEST_BYTES = process.env.VERCEL ? 4.5 * 1024 * 1024 : 40 * 1024 * 1024;
+/** Largest request body the host accepts (Vercel functions reject bodies over 4.5 MB).
+ *  Set MAX_REQUEST_BYTES when something in front of the server lowers the real limit —
+ *  e.g. the API runs on Render but uploads still pass through Vercel's 4.5 MB cap. */
+export const MAX_REQUEST_BYTES = Number(
+  process.env.MAX_REQUEST_BYTES ?? (process.env.VERCEL ? 4.5 * 1024 * 1024 : 40 * 1024 * 1024),
+);
 /** Tesseract languages, e.g. "eng", "eng+hin", "eng+tel+urd". */
 export const OCR_LANGS = process.env.OCR_LANGS ?? "eng";
 /** Fields whose OCR confidence is below this are flagged for review. */

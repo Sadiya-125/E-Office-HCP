@@ -1,0 +1,29 @@
+# Render Blueprint: the API + data half of the split deployment (Vercel serves the pages,
+# this service runs OCR and keeps the records). Render → New → Blueprint → pick this repo.
+# It also works standalone: the whole app is served from this URL too.
+services:
+  - type: web
+    name: e-office-hcp-api
+    runtime: docker
+    # Persistent disks need a paid instance; starter also means the service never sleeps,
+    # so the first scan of the day is not a cold start.
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      # Shared secret the Vercel frontend sends on every /api/* call (see proxy.ts).
+      # Copy the generated value into Vercel's BACKEND_SECRET env var.
+      - key: BACKEND_SECRET
+        generateValue: true
+      # Login for anyone who opens this service's URL directly.
+      - key: BASIC_AUTH_USER
+        sync: false
+      - key: BASIC_AUTH_PASSWORD
+        sync: false
+      # Uploads still pass through Vercel's 4.5 MB request cap; report that limit so the
+      # upload UI rejects oversized files instead of failing mid-upload.
+      - key: MAX_REQUEST_BYTES
+        value: "4718592"
+    disk:
+      name: requisition-data
+      mountPath: /data
+      sizeGB: 5

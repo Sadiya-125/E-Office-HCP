@@ -29,7 +29,34 @@ For permanent records on Vercel you would need to:
 
 That is a worthwhile production step (see ARCHITECTURE.md), but it is a rewrite of `lib/db.ts`, `lib/tickets.ts` and `lib/scans.ts`, not a configuration change.
 
+A lighter middle path is the **split deployment** below: Vercel keeps serving the pages but hands every `/api/*` call to a container host that can store files and run OCR without a function-time cap.
+
 **Recommended instead:** a host that runs a Docker container with a mounted volume. All of the following use the `Dockerfile` in this repo unchanged.
+
+---
+
+## Split deployment: pages on Vercel, API on Render
+
+If the Vercel site is already in use and only the OCR/records half needs a bigger machine, keep it: `proxy.ts` forwards every `/api/*` call to the backend with a shared secret attached, so the browser only ever talks to the Vercel address and the Render address cannot be used to bypass the login.
+
+**Backend (Render), once:**
+
+1. In Render: **New → Blueprint** → pick this repo. `render.yaml` creates a Docker web service with a 5 GB persistent disk at `/data` and asks for `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` (the login for anyone who opens the Render URL directly). It generates `BACKEND_SECRET` itself.
+2. When the service is live, copy the generated `BACKEND_SECRET` (Service → **Environment**) and note the URL, e.g. `https://e-office-hcp-api.onrender.com`.
+
+**Frontend (Vercel):**
+
+1. Project → **Settings → Environment Variables**, add:
+   - `BACKEND_URL` = `https://e-office-hcp-api.onrender.com`
+   - `BACKEND_SECRET` = the value Render generated
+2. **Redeploy** so `proxy.ts` picks the variables up.
+
+Then `https://e-office-hcp.vercel.app/api/health` answers from the Render machine (`"hosting": "server"`, `"ephemeral": false`).
+
+Two things stay limited by Vercel even in this arrangement:
+
+- **4.5 MB per upload** — requests pass through Vercel on the way to Render, so Vercel's request-size cap still applies. `render.yaml` sets `MAX_REQUEST_BYTES` on the backend so the upload UI keeps reporting the real limit.
+- **Very long requests** — on the free Vercel plan a proxied call may be cut off after about a minute. Single-page and few-page scans finish well inside that; a 10-page PDF on a cold backend might not. If that becomes a problem, skip Vercel entirely — the whole app (pages included) also runs at the Render URL.
 
 ---
 
@@ -44,6 +71,8 @@ That is a worthwhile production step (see ARCHITECTURE.md), but it is a rewrite 
 5. **Settings → Networking → Generate domain**. Open it, log in, and check `https://<domain>/api/health` returns `"ok": true`.
 
 ## Option B: Render
+
+Fastest path: **New → Blueprint** and pick the repo — `render.yaml` sets all of the below up. Or by hand:
 
 1. **New → Web Service** → connect the GitHub repo → Runtime **Docker**.
 2. Instance type: at least *Starter* (persistent disks need a paid instance).

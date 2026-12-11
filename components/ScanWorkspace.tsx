@@ -13,6 +13,13 @@ type UploadResult = { scans: ScanResult[]; errors: { fileName: string; error: st
 
 const REQUIRED: FieldKey[] = ["requisitionNo", "subject", "documentDate"];
 const OPERATOR_KEY = "rd-operator";
+/** OCR takes seconds per page, never minutes — a longer wait means the request is stuck or the backend is waking up. */
+const UPLOAD_TIMEOUT_MS = 180_000;
+const IMPORT_TIMEOUT_MS = 300_000;
+
+function friendlyError(e: unknown, timeoutMsg: string) {
+  return (e as Error).name === "TimeoutError" ? timeoutMsg : (e as Error).message;
+}
 
 /** Operator name, remembered in this browser (localStorage), without a hydration mismatch. */
 function useOperator() {
@@ -73,12 +80,13 @@ export function ScanWorkspace() {
     try {
       const r = await api<{ imported: { scanId: number }[]; failed: { file: string; error: string }[] }>("/api/inbox", {
         method: "POST",
+        signal: AbortSignal.timeout(IMPORT_TIMEOUT_MS),
       });
       setErrors(r.failed.map((f) => `${f.file}: ${f.error}`));
       await refresh(r.imported[0]?.scanId);
       setInbox(await api<InboxInfo>("/api/inbox"));
     } catch (e) {
-      setErrors([(e as Error).message]);
+      setErrors([friendlyError(e, "The import took too long and was stopped — import fewer files at a time.")]);
     } finally {
       setBusy(null);
     }
@@ -122,7 +130,15 @@ export function ScanWorkspace() {
         setBusy(`Reading text from ${list.length > 1 ? `document ${i + 1} of ${list.length}: ` : ""}${file.name}…`);
         const form = new FormData();
         form.append("file", file);
-        const res = await fetch("/api/scans", { method: "POST", body: form });
+        let res: Response;
+        try {
+          res = await fetch("/api/scans", { method: "POST", body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
+        } catch (e) {
+          problems.push(
+            `${file.name}: ${friendlyError(e, "the server took too long to answer — it may be waking up, please try again.")}`,
+          );
+          continue;
+        }
         let body: UploadResult | { error: string } | null = null;
         try {
           body = await res.json();
