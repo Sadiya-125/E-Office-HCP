@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { api, fmtDateTime, fmtDocDate, todayIso } from "@/lib/format";
-import type { Stats, Ticket, TicketListResponse } from "@/lib/types";
+import type { Ticket, TicketListResponse } from "@/lib/types";
 import { PRIORITIES, STATUSES } from "@/lib/types";
-import { PriorityBadge, Snippet, Spinner, StatCard, StatusBadge } from "./ui";
+import { PriorityBadge, Snippet, Spinner, StatusBadge } from "./ui";
 
 type SortKey =
   | "ticketNo"
@@ -47,8 +47,6 @@ export function TicketDashboard() {
 
   const [data, setData] = useState<{ key: string; res: TicketListResponse } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [statsError, setStatsError] = useState<string | null>(null);
   const [q, setQ] = useState(params.q ?? "");
   const [syncedQ, setSyncedQ] = useState(params.q ?? "");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -99,18 +97,9 @@ export function TicketDashboard() {
     };
   }, [qs, retry]);
 
-  useEffect(() => {
-    api<Stats>("/api/stats")
-      .then((s) => {
-        setStats(s);
-        setStatsError(null);
-      })
-      .catch((e: Error) => setStatsError(e.message));
-  }, [retry]);
-
   const key = `${qs}#${retry}`;
   const res = data?.res;
-  const failed = error?.key === key ? error.message : statsError;
+  const failed = error?.key === key ? error.message : null;
   const loading = data?.key !== key && error?.key !== key;
   const sort = (params.sort as SortKey | "relevance") ?? (params.q ? "relevance" : "scannedAt");
   const dir = params.dir ?? (sort === "relevance" ? "asc" : "desc");
@@ -124,8 +113,6 @@ export function TicketDashboard() {
   const pages = res ? Math.max(1, Math.ceil(res.total / res.pageSize)) : 1;
   const exportQs = new URLSearchParams(qs);
   exportQs.delete("page");
-  const stat = (n: number | undefined) => (n ?? (statsError ? "!" : "–"));
-
   function sortBy(k: SortKey) {
     if (sort === k) update({ sort: k, dir: dir === "asc" ? "desc" : "asc" });
     else update({ sort: k, dir: TEXT_SORTS.has(k) ? "asc" : "desc" });
@@ -153,16 +140,6 @@ export function TicketDashboard() {
           </button>
         </div>
       )}
-
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-5">
-        <StatCard label="Total tickets" value={stat(stats?.total)} />
-        <StatCard label="Open" value={stat(stats?.open)} hint="Not closed" />
-        <StatCard label="Scanned today" value={stat(stats?.scannedToday)} />
-        <StatCard label="Flagged for review" value={stat(stats?.needsReview)} tone="warn" />
-        <Link href="/scan" className="col-span-2 block sm:col-span-2 xl:col-span-1">
-          <StatCard label="Scans awaiting review" value={stat(stats?.pendingScans)} tone="warn" hint="Open review queue →" />
-        </Link>
-      </div>
 
       {/* ---------------------------------------------------------------- filters drawer */}
       {filtersOpen && (
