@@ -16,7 +16,7 @@ Vercel runs Next.js as serverless functions:
 - each request may run on a fresh instance;
 - function time is capped.
 
-On Vercel the app detects the platform and keeps its data in `/tmp`. It runs, and you can scan, review and search, but **tickets and scans are lost whenever Vercel recycles the instance** (typically within hours), and separate instances don't share data. A yellow "Demo mode – temporary storage" banner says so in the app. Two more Vercel limits:
+On Vercel the app detects the platform and keeps its data in `/tmp`. It runs, and you can scan, review and search, but **tickets and scans are lost whenever Vercel recycles the instance** (typically within hours), and separate instances don't share data. The app shows no warning about this; `/api/health` reports it as `"ephemeral": true`. Two more Vercel limits:
 
 - Each upload request must be under **4.5 MB**. The app sends one file per request and explains when a file is too big; scan at 200–300 dpi in greyscale to stay under the limit.
 - The scanner hot folder does not apply, because there is no shared folder on Vercel.
