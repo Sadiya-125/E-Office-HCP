@@ -1,0 +1,456 @@
+import "server-only";
+import { LOW_CONFIDENCE } from "./config";
+import { db, nextCounter, tx } from "./db";
+import { UserError, getScanRow, rowToScan } from "./scans";
+import type {
+  ExtraParam,
+  FieldKey,
+  ScanPage,
+  Stats,
+  Status,
+  Ticket,
+  TicketEvent,
+  TicketListResponse,
+} from "./types";
+import { FIELD_DEFS, STATUSES } from "./types";
+
+// ------------------------------------------------------------------ mapping
+
+type TicketRow = {
+  id: number;
+  ticket_no: string;
+  scan_id: number | null;
+  status: Status;
+  priority: string;
+  requisition_no: string;
+  subject: string;
+  requested_by: string;
+  addressed_to: string;
+  department: string;
+  reference_no: string;
+  contact: string;
+  description: string;
+  document_date: string | null;
+  scanned_at: string;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+  assigned_to: string;
+  tags_json: string;
+  notes: string;
+  extras_json: string;
+  ocr_confidence: number;
+  needs_review: number;
+  low_fields_json: string;
+  file_name?: string | null;
+  pages_json?: string | null;
+  ocr_text?: string | null;
+  snippet?: string | null;
+};
+
+/** Ticket fields the operator can edit, mapped to their columns. */
+const COLUMNS = {
+  requisitionNo: "requisition_no",
+  subject: "subject",
+  requestedBy: "requested_by",
+  addressedTo: "addressed_to",
+  department: "department",
+  referenceNo: "reference_no",
+  contact: "contact",
+  description: "description",
+  priority: "priority",
+  documentDate: "document_date",
+  status: "status",
+  assignedTo: "assigned_to",
+  notes: "notes",
+} as const;
+type EditableKey = keyof typeof COLUMNS;
+
+function rowToTicket(r: TicketRow, withText = false): Ticket {
+  return {
+    id: r.id,
+    ticketNo: r.ticket_no,
+    scanId: r.scan_id,
+    status: r.status,
+    priority: r.priority,
+    requisitionNo: r.requisition_no,
+    subject: r.subject,
+    requestedBy: r.requested_by,
+    addressedTo: r.addressed_to,
+    department: r.department,
+    referenceNo: r.reference_no,
+    contact: r.contact,
+    description: r.description,
+    documentDate: r.document_date,
+    scannedAt: r.scanned_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    createdBy: r.created_by,
+    assignedTo: r.assigned_to,
+    tags: JSON.parse(r.tags_json),
+    notes: r.notes,
+    extras: JSON.parse(r.extras_json),
+    ocrConfidence: r.ocr_confidence,
+    needsReview: !!r.needs_review,
+    lowConfidenceFields: JSON.parse(r.low_fields_json),
+    fileName: r.file_name ?? "",
+    fileUrl: r.scan_id ? `/api/scans/${r.scan_id}/file` : null,
+    pages: r.pages_json ? (JSON.parse(r.pages_json) as ScanPage[]) : [],
+    ...(withText ? { ocrText: r.ocr_text ?? "" } : {}),
+    ...(r.snippet ? { snippet: r.snippet } : {}),
+  };
+}
+
+const isoDate = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+const str = (v: unknown, max = 2000) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
+function reindex(id: number) {
+  const conn = db();
+  const r = conn
+    .prepare(
+      `SELECT t.*, s.ocr_text FROM tickets t LEFT JOIN scans s ON s.id = t.scan_id WHERE t.id = ?`,
+    )
+    .get(id) as TicketRow;
+  conn.prepare("DELETE FROM tickets_fts WHERE rowid = ?").run(id);
+  const extras = (JSON.parse(r.extras_json) as ExtraParam[]).map((e) => `${e.label} ${e.value}`).join(" ");
+  conn
+    .prepare(
+      `INSERT INTO tickets_fts (rowid, ticket_no, requisition_no, subject, requested_by, addressed_to, department,
+         reference_no, contact, description, tags, notes, extras, ocr_text)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      r.ticket_no,
+      r.requisition_no,
+      r.subject,
+      r.requested_by,
+      r.addressed_to,
+      r.department,
+      r.reference_no,
+      r.contact,
+      r.description,
+      (JSON.parse(r.tags_json) as string[]).join(" "),
+      r.notes,
+      extras,
+      r.ocr_text ?? "",
+    );
+}
+
+function logEvent(ticketId: number, actor: string, action: string, detail = "") {
+  db()
+    .prepare("INSERT INTO ticket_events (ticket_id, at, actor, action, detail) VALUES (?, ?, ?, ?, ?)")
+    .run(ticketId, new Date().toISOString(), actor, action, detail);
+}
+
+// ------------------------------------------------------------------ create
+
+export type CreateTicketInput = {
+  scanId: number;
+  fields: Partial<Record<FieldKey, string>>;
+  extras?: ExtraParam[];
+  tags?: string[];
+  notes?: string;
+  status?: string;
+  assignedTo?: string;
+  createdBy?: string;
+  flagForReview?: boolean;
+};
+
+export function createTicketFromScan(input: CreateTicketInput): Ticket {
+  const scanRow = getScanRow(Number(input.scanId));
+  if (!scanRow) throw new UserError("Scan not found", 404);
+  if (scanRow.status !== "pending") throw new UserError("This scan has already been turned into a ticket or discarded.", 409);
+  const scan = rowToScan(scanRow);
+
+  const values = {} as Record<FieldKey, string>;
+  const lowFields: FieldKey[] = [];
+  for (const { key } of FIELD_DEFS) {
+    const typed = input.fields[key];
+    const value = typed === undefined ? scan.fields[key]?.value ?? "" : str(typed, key === "description" ? 4000 : 500);
+    values[key] = value;
+    const ocr = scan.fields[key];
+    // accepted unchanged from OCR despite low confidence -> remember, show a warning on the ticket
+    if (value && ocr?.source === "ocr" && ocr.value === value && (ocr.confidence ?? 100) < LOW_CONFIDENCE) {
+      lowFields.push(key);
+    }
+  }
+  const documentDate = isoDate(values.documentDate);
+  const needsReview =
+    !!input.flagForReview || !values.requisitionNo || !values.subject || !documentDate;
+  const status = (STATUSES as readonly string[]).includes(input.status ?? "") ? input.status! : "New";
+  const now = new Date().toISOString();
+  const actor = str(input.createdBy, 100) || "Commission Seat";
+  const tags = (input.tags ?? []).map((t) => str(t, 40)).filter(Boolean).slice(0, 20);
+  const extras = (input.extras ?? scan.extras)
+    .map((e) => ({ label: str(e.label, 80), value: str(e.value, 300), confidence: e.confidence ?? null }))
+    .filter((e) => e.label && e.value)
+    .slice(0, 60);
+
+  const id = tx(() => {
+    const year = new Date().getFullYear();
+    const ticketNo = `REQ-${year}-${String(nextCounter(`ticket-${year}`)).padStart(5, "0")}`;
+    const row = db()
+      .prepare(
+        `INSERT INTO tickets (ticket_no, scan_id, status, priority, requisition_no, subject, requested_by, addressed_to,
+           department, reference_no, contact, description, document_date, scanned_at, created_at, updated_at,
+           created_by, assigned_to, tags_json, notes, extras_json, ocr_confidence, needs_review, low_fields_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .get(
+        ticketNo,
+        scan.id,
+        status,
+        values.priority || "Normal",
+        values.requisitionNo,
+        values.subject,
+        values.requestedBy,
+        values.addressedTo,
+        values.department,
+        values.referenceNo,
+        values.contact,
+        values.description,
+        documentDate,
+        scan.scannedAt,
+        now,
+        now,
+        actor,
+        str(input.assignedTo, 100),
+        JSON.stringify(tags),
+        str(input.notes, 4000),
+        JSON.stringify(extras),
+        scan.ocrConfidence,
+        needsReview ? 1 : 0,
+        JSON.stringify(lowFields),
+      ) as { id: number };
+    db().prepare("UPDATE scans SET status = 'ticketed' WHERE id = ?").run(scan.id);
+    const corrected = FIELD_DEFS.filter(
+      (f) => scan.fields[f.key]?.value !== values[f.key] && values[f.key],
+    ).map((f) => f.label);
+    logEvent(
+      row.id,
+      actor,
+      "created",
+      `Created from ${scan.fileName} (OCR confidence ${scan.ocrConfidence}%).` +
+        (corrected.length ? ` Operator corrected: ${corrected.map((c) => c.replace(/\.$/, "")).join(", ")}.` : ""),
+    );
+    reindex(row.id);
+    return row.id;
+  });
+  return getTicket(id)!;
+}
+
+// ------------------------------------------------------------------ read
+
+export function getTicket(id: number): (Ticket & { events: TicketEvent[] }) | null {
+  const r = db()
+    .prepare(
+      `SELECT t.*, s.file_name, s.pages_json, s.ocr_text FROM tickets t
+       LEFT JOIN scans s ON s.id = t.scan_id WHERE t.id = ?`,
+    )
+    .get(id) as TicketRow | undefined;
+  if (!r) return null;
+  const events = db()
+    .prepare("SELECT id, at, actor, action, detail FROM ticket_events WHERE ticket_id = ? ORDER BY at DESC, id DESC")
+    .all(id) as TicketEvent[];
+  return { ...rowToTicket(r, true), events };
+}
+
+export type ListParams = {
+  q?: string;
+  status?: string;
+  priority?: string;
+  department?: string;
+  docFrom?: string;
+  docTo?: string;
+  scanFrom?: string;
+  scanTo?: string;
+  needsReview?: string;
+  noDocDate?: string;
+  sort?: string;
+  dir?: string;
+  page?: string;
+  pageSize?: string;
+};
+
+const SORTS: Record<string, string> = {
+  scannedAt: "t.scanned_at",
+  documentDate: "t.document_date",
+  ticketNo: "t.id",
+  requisitionNo: "t.requisition_no COLLATE NOCASE",
+  subject: "t.subject COLLATE NOCASE",
+  requestedBy: "t.requested_by COLLATE NOCASE",
+  department: "t.department COLLATE NOCASE",
+  status: "t.status",
+  priority: `CASE t.priority WHEN 'Most Urgent' THEN 4 WHEN 'Immediate' THEN 3 WHEN 'Urgent' THEN 2 ELSE 1 END`,
+  updatedAt: "t.updated_at",
+  relevance: "bm25(tickets_fts, 4, 8, 6, 4, 2, 3, 6, 2, 1, 3, 1, 2, 1)",
+};
+
+/** Turn free text into a safe FTS5 query: every word must match, as a prefix. */
+export function toFtsQuery(q: string): string | null {
+  const terms = (q.match(/"[^"]+"|\S+/g) ?? [])
+    .map((t) => t.replace(/"/g, "").trim())
+    .filter((t) => /[\p{L}\p{N}]/u.test(t))
+    .slice(0, 12);
+  return terms.length ? terms.map((t) => `"${t}"*`).join(" ") : null;
+}
+
+/** Local-day bounds for scanned-date filters (scanned_at is stored as a UTC timestamp). */
+const dayStart = (d: string) => new Date(`${d}T00:00:00`).toISOString();
+const dayEnd = (d: string) => new Date(new Date(`${d}T00:00:00`).getTime() + 86_400_000).toISOString();
+
+function buildWhere(p: ListParams, skip?: "status" | "priority" | "department") {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  const fts = p.q ? toFtsQuery(p.q) : null;
+  if (fts) {
+    where.push("tickets_fts MATCH ?");
+    args.push(fts);
+  }
+  const multi = (col: string, v?: string) => {
+    const list = (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (!list.length) return;
+    where.push(`${col} IN (${list.map(() => "?").join(",")})`);
+    args.push(...list);
+  };
+  if (skip !== "status") multi("t.status", p.status);
+  if (skip !== "priority") multi("t.priority", p.priority);
+  if (skip !== "department") multi("t.department", p.department);
+  const add = (sql: string, arg: string) => {
+    where.push(sql);
+    args.push(arg);
+  };
+  if (isoDate(p.docFrom)) add("t.document_date >= ?", p.docFrom!);
+  if (isoDate(p.docTo)) add("t.document_date <= ?", p.docTo!);
+  if (isoDate(p.scanFrom)) add("t.scanned_at >= ?", dayStart(p.scanFrom!));
+  if (isoDate(p.scanTo)) add("t.scanned_at < ?", dayEnd(p.scanTo!));
+  if (p.needsReview === "1") where.push("t.needs_review = 1");
+  if (p.noDocDate === "1") where.push("t.document_date IS NULL");
+  return {
+    from: `FROM tickets t ${fts ? "JOIN tickets_fts ON tickets_fts.rowid = t.id" : ""} LEFT JOIN scans s ON s.id = t.scan_id`,
+    where: where.length ? `WHERE ${where.join(" AND ")}` : "",
+    args,
+    fts,
+  };
+}
+
+function orderBy(p: ListParams, fts: string | null) {
+  const key = p.sort && SORTS[p.sort] && (p.sort !== "relevance" || fts) ? p.sort : fts ? "relevance" : "scannedAt";
+  const dir = p.dir === "asc" ? "ASC" : p.dir === "desc" ? "DESC" : key === "relevance" ? "ASC" : "DESC";
+  // undated documents always sort last
+  const nulls = key === "documentDate" ? "t.document_date IS NULL, " : "";
+  return `ORDER BY ${nulls}${SORTS[key]} ${dir}, t.id DESC`;
+}
+
+export function listTickets(p: ListParams): TicketListResponse {
+  const conn = db();
+  const page = Math.max(1, Number(p.page) || 1);
+  const pageSize = Math.min(200, Math.max(5, Number(p.pageSize) || 25));
+  const { from, where, args, fts } = buildWhere(p);
+  const snippet = fts ? `, snippet(tickets_fts, -1, '[[', ']]', '…', 14) AS snippet` : "";
+  const rows = conn
+    .prepare(
+      `SELECT t.*, s.file_name, s.pages_json ${snippet} ${from} ${where} ${orderBy(p, fts)} LIMIT ? OFFSET ?`,
+    )
+    .all(...args, pageSize, (page - 1) * pageSize) as TicketRow[];
+  const total = (conn.prepare(`SELECT COUNT(*) AS n ${from} ${where}`).get(...args) as { n: number }).n;
+
+  const facet = (col: "status" | "priority" | "department") => {
+    const w = buildWhere(p, col);
+    const out: Record<string, number> = {};
+    for (const r of conn
+      .prepare(`SELECT t.${col} AS k, COUNT(*) AS n ${w.from} ${w.where} GROUP BY t.${col} ORDER BY n DESC LIMIT 50`)
+      .all(...w.args) as { k: string; n: number }[]) {
+      if (r.k) out[r.k] = r.n;
+    }
+    return out;
+  };
+
+  return {
+    items: rows.map((r) => rowToTicket(r)),
+    total,
+    page,
+    pageSize,
+    facets: { status: facet("status"), priority: facet("priority"), department: facet("department") },
+  };
+}
+
+export function exportTickets(p: ListParams): Ticket[] {
+  const { from, where, args, fts } = buildWhere(p);
+  const rows = db()
+    .prepare(`SELECT t.*, s.file_name ${from} ${where} ${orderBy(p, fts)} LIMIT 20000`)
+    .all(...args) as TicketRow[];
+  return rows.map((r) => rowToTicket(r));
+}
+
+// ------------------------------------------------------------------ update
+
+export function updateTicket(id: number, patch: Record<string, unknown>, actor = "Commission Seat") {
+  const current = db().prepare("SELECT * FROM tickets WHERE id = ?").get(id) as TicketRow | undefined;
+  if (!current) throw new UserError("Ticket not found", 404);
+  const sets: string[] = [];
+  const args: (string | number | null)[] = [];
+  const changes: string[] = [];
+
+  for (const [key, col] of Object.entries(COLUMNS) as [EditableKey, string][]) {
+    if (!(key in patch)) continue;
+    let value: string | null = str(patch[key], key === "description" || key === "notes" ? 4000 : 500);
+    if (key === "documentDate") value = value ? isoDate(value) : null;
+    if (key === "status" && !(STATUSES as readonly string[]).includes(value ?? "")) continue;
+    const before = (current as unknown as Record<string, string | null>)[col];
+    if ((before ?? "") === (value ?? "")) continue;
+    sets.push(`${col} = ?`);
+    args.push(value);
+    changes.push(`${key}: “${(before ?? "").toString().slice(0, 60)}” → “${(value ?? "").slice(0, 60)}”`);
+  }
+  if (Array.isArray(patch.tags)) {
+    const tags = patch.tags.map((t) => str(t, 40)).filter(Boolean).slice(0, 20);
+    if (JSON.stringify(tags) !== current.tags_json) {
+      sets.push("tags_json = ?");
+      args.push(JSON.stringify(tags));
+      changes.push(`tags: ${tags.join(", ") || "(none)"}`);
+    }
+  }
+  if (Array.isArray(patch.extras)) {
+    const extras = (patch.extras as ExtraParam[])
+      .map((e) => ({ label: str(e?.label, 80), value: str(e?.value, 300), confidence: e?.confidence ?? null }))
+      .filter((e) => e.label && e.value);
+    if (JSON.stringify(extras) !== current.extras_json) {
+      sets.push("extras_json = ?");
+      args.push(JSON.stringify(extras));
+      changes.push("additional parameters updated");
+    }
+  }
+  if (typeof patch.needsReview === "boolean" && patch.needsReview !== !!current.needs_review) {
+    sets.push("needs_review = ?");
+    args.push(patch.needsReview ? 1 : 0);
+    changes.push(patch.needsReview ? "flagged for review" : "marked as verified");
+  }
+  if (!sets.length) return getTicket(id)!;
+
+  tx(() => {
+    db()
+      .prepare(`UPDATE tickets SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`)
+      .run(...args, new Date().toISOString(), id);
+    for (const c of changes) logEvent(id, str(actor, 100) || "Commission Seat", "updated", c);
+    reindex(id);
+  });
+  return getTicket(id)!;
+}
+
+// ------------------------------------------------------------------ stats
+
+export function stats(): Stats {
+  const conn = db();
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const one = (sql: string, ...a: string[]) => (conn.prepare(sql).get(...a) as { n: number }).n;
+  return {
+    total: one("SELECT COUNT(*) n FROM tickets"),
+    open: one("SELECT COUNT(*) n FROM tickets WHERE status <> 'Closed'"),
+    scannedToday: one("SELECT COUNT(*) n FROM tickets WHERE scanned_at >= ?", today.toISOString()),
+    needsReview: one("SELECT COUNT(*) n FROM tickets WHERE needs_review = 1"),
+    pendingScans: one("SELECT COUNT(*) n FROM scans WHERE status = 'pending'"),
+  };
+}

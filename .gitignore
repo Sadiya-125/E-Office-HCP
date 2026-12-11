@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# requisition desk runtime data (database, scanned originals, page images, scanner inbox)
+/data/
+# Tesseract language data, downloaded on first OCR run
+/.ocr-cache/

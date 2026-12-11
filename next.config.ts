@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
+  // Native / WASM packages that must be loaded with Node's require, not bundled.
+  serverExternalPackages: ["tesseract.js", "pdfjs-dist", "@napi-rs/canvas", "sharp"],
   turbopack: {
     rules: {
       "*.css": {

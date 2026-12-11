@@ -1,0 +1,7 @@
+node_modules
+.next
+data
+.ocr-cache
+.git
+*.log
+.env*
