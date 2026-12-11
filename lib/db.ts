@@ -1,4 +1,6 @@
 import "server-only";
+import fs from "node:fs";
+import path from "node:path";
 import { DB_PATH, REMOTE_DB, TURSO_TOKEN, TURSO_URL, ensureDirs } from "./config";
 
 const SCHEMA = /* sql */ `
@@ -151,6 +153,11 @@ async function localDb(): Promise<Db> {
 }
 
 async function remoteDb(): Promise<Db> {
+  // a file: URL needs its parent directory to exist — the driver won't create it
+  if (TURSO_URL!.startsWith("file:")) {
+    const p = TURSO_URL!.slice(5).split("?")[0];
+    if (p) fs.mkdirSync(path.dirname(path.resolve(p)), { recursive: true });
+  }
   const { createClient } = await import("@libsql/client");
   const client = createClient({ url: TURSO_URL!, authToken: TURSO_TOKEN });
   globalThis.__libsqlClient = client;

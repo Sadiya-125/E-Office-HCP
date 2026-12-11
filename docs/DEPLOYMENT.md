@@ -26,6 +26,8 @@ Vercel runs Next.js as serverless functions — no writable disk, capped request
    - `TURSO_AUTH_TOKEN` = the token
 3. Deploy. Check `https://<app>.vercel.app/api/health` — it reports `"engine": "libsql"`, `"files": "database"`, `"ephemeral": false`.
 
+**Test it locally first:** put the same two variables in `.env` (already prepared in the repo root — it's gitignored, so the token stays private) and restart — `npm run test:smoke` then exercises the identical code path. No account needed to try it: `TURSO_DATABASE_URL=file:.test-data/local.db` uses a local libSQL file instead.
+
 Without `TURSO_*` variables the Vercel deployment still runs but keeps everything in `/tmp` — **records are lost whenever the instance is recycled**, and `/api/health` reports `"ephemeral": true`. Two Vercel limits apply either way:
 
 - Each upload request must be under **4.5 MB** (the app explains when a file is too big; scan at 200–300 dpi in greyscale).
