@@ -68,8 +68,8 @@ This keeps the documents inside the office network and lets the scanner save str
 **With Docker:**
 
 ```bash
-git clone https://github.com/Sadiya-125/requisition-management.git
-cd requisition-management
+git clone https://github.com/Sadiya-125/E-Office-HCP.git
+cd E-Office-HCP
 docker build -t requisition-desk .
 docker run -d --name requisition-desk --restart unless-stopped -p 3000:3000 \
   -v /srv/requisition-data:/data \
@@ -107,7 +107,7 @@ To keep it running after logout, use a service manager: **NSSM** on Windows (`ns
 
 This repository is set to commit as **Sadiya Maheen Siddiqui** and push to **github.com/Sadiya-125**. The identity is set for this repo only (`git config --local`), so the machine's global git identity is unchanged.
 
-1. Create an **empty private** repository named `requisition-management` at https://github.com/new while signed in as `Sadiya-125`. Do not add a README, .gitignore or licence.
+1. Create an **empty private** repository at https://github.com/new while signed in as `Sadiya-125` (this project lives at https://github.com/Sadiya-125/E-Office-HCP). Do not add a README, .gitignore or licence.
 2. Push:
 
    ```bash
