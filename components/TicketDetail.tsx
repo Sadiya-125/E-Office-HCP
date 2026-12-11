@@ -369,7 +369,7 @@ export function TicketDetail() {
               <div className="text-xs text-slate-500">
                 {fmtDateTime(e.at)} · <span className="font-medium text-slate-700">{e.actor}</span>
               </div>
-              <div className="text-slate-700">{e.detail || e.action}</div>
+              <EventDetail text={e.detail || e.action} />
             </li>
           ))}
         </ol>
@@ -389,6 +389,19 @@ export function TicketDetail() {
         </button>
       </div>
     </div>
+  );
+}
+
+/** Long log entries (notes, field diffs) clamp to two lines and expand on click. */
+function EventDetail({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const expandable = text.length > 90 || text.includes("\n");
+  if (!expandable) return <div className="whitespace-pre-wrap text-slate-700">{text}</div>;
+  return (
+    <button className="block w-full text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <span className={`block whitespace-pre-wrap text-slate-700 ${open ? "" : "line-clamp-2"}`}>{text}</span>
+      <span className="text-xs font-medium text-brand-600 hover:underline">{open ? "Show less" : "Show more"}</span>
+    </button>
   );
 }
 

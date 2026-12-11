@@ -13,49 +13,29 @@ type Props = {
 
 const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
+/**
+ * Every page stacked in one continuous scroll — the original document followed by
+ * each attached document, labelled with its source file. Zoom applies to all pages.
+ */
 export function DocumentViewer({ pages, fileUrl, highlight, lowWords = [] }: Props) {
-  const [pageNo, setPageNo] = useState(1);
   const [zoom, setZoom] = useState(1);
   const [showLow, setShowLow] = useState(true);
   const boxRef = useRef<HTMLDivElement>(null);
-  const current = pages.find((p) => p.page === pageNo) ?? pages[0];
-  const [prevHighlight, setPrevHighlight] = useState(highlight);
-
-  // follow the highlighted field to its page (adjusting state during render, not in an effect)
-  if (highlight !== prevHighlight) {
-    setPrevHighlight(highlight);
-    if (highlight && highlight.page !== pageNo) setPageNo(highlight.page);
-  }
 
   useEffect(() => {
     boxRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [highlight, pageNo]);
+  }, [highlight]);
 
-  if (!current) {
+  if (!pages.length) {
     return <div className="grid h-full place-items-center text-sm text-slate-400">No page images</div>;
   }
-  const words = showLow ? lowWords.filter((w) => w.bbox.page === current.page) : [];
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-        {pages.length > 1 && (
-          <div className="flex items-center gap-1">
-            <button className="btn-ghost px-2 py-0.5" disabled={pageNo <= 1} onClick={() => setPageNo(pageNo - 1)}>
-              ‹
-            </button>
-            <span className="tabular-nums">
-              Page {current.page} / {pages.length}
-            </span>
-            <button
-              className="btn-ghost px-2 py-0.5"
-              disabled={pageNo >= pages.length}
-              onClick={() => setPageNo(pageNo + 1)}
-            >
-              ›
-            </button>
-          </div>
-        )}
+        <span className="tabular-nums">
+          {pages.length} page{pages.length === 1 ? "" : "s"}
+        </span>
         <div className="flex items-center gap-1">
           <button className="btn-ghost px-2 py-0.5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">
             −
@@ -72,10 +52,6 @@ export function DocumentViewer({ pages, fileUrl, highlight, lowWords = [] }: Pro
             Show doubtful words
           </label>
         )}
-        <span className="text-slate-400">
-          {current.method === "text-layer" ? "Digital PDF text" : `OCR ${current.confidence}%`}
-        </span>
-        {current.source && <span className="truncate rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-600">{current.source}</span>}
         {fileUrl && (
           <a className="ml-auto font-medium text-brand-600 hover:underline" href={fileUrl} target="_blank" rel="noreferrer">
             Open original ↗
@@ -83,34 +59,48 @@ export function DocumentViewer({ pages, fileUrl, highlight, lowWords = [] }: Pro
         )}
       </div>
       <div className="flex-1 overflow-auto bg-slate-200/70 p-3">
-        <div className="relative mx-auto shadow-md" style={{ width: `${zoom * 100}%` }}>
-          {/* eslint-disable-next-line @next/next/no-img-element -- authenticated API image, sized by its container */}
-          <img src={current.imageUrl} alt={`Scanned page ${current.page}`} className="block w-full select-none bg-white" draggable={false} />
-          {words.map((w, i) => (
-            <div
-              key={i}
-              title={`“${w.text}” – ${w.confidence}% confidence`}
-              className="absolute rounded-[2px] border border-amber-500 bg-amber-200/40"
-              style={{
-                left: pct(w.bbox.x0, current.width),
-                top: pct(w.bbox.y0, current.height),
-                width: pct(w.bbox.x1 - w.bbox.x0, current.width),
-                height: pct(w.bbox.y1 - w.bbox.y0, current.height),
-              }}
-            />
-          ))}
-          {highlight && highlight.page === current.page && (
-            <div
-              ref={boxRef}
-              className="pointer-events-none absolute rounded-sm border-2 border-brand-500 bg-brand-500/10 ring-4 ring-brand-500/20"
-              style={{
-                left: `calc(${pct(highlight.x0, current.width)} - 4px)`,
-                top: `calc(${pct(highlight.y0, current.height)} - 4px)`,
-                width: `calc(${pct(highlight.x1 - highlight.x0, current.width)} + 8px)`,
-                height: `calc(${pct(highlight.y1 - highlight.y0, current.height)} + 8px)`,
-              }}
-            />
-          )}
+        <div className="mx-auto space-y-5" style={{ width: `${zoom * 100}%` }}>
+          {pages.map((p) => {
+            const words = showLow ? lowWords.filter((w) => w.bbox.page === p.page) : [];
+            return (
+              <section key={p.page}>
+                <div className="mb-1 flex items-center gap-2 text-xs text-slate-500">
+                  <span className="font-medium tabular-nums text-slate-600">Page {p.page}</span>
+                  {p.source && <span className="truncate rounded bg-white/90 px-1.5 py-0.5 shadow-xs">{p.source}</span>}
+                  <span className="ml-auto shrink-0">{p.method === "text-layer" ? "Digital PDF text" : `OCR ${p.confidence}%`}</span>
+                </div>
+                <div className="relative shadow-md">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- authenticated API image, sized by its container */}
+                  <img src={p.imageUrl} alt={`Document page ${p.page}`} className="block w-full select-none bg-white" draggable={false} />
+                  {words.map((w, i) => (
+                    <div
+                      key={i}
+                      title={`“${w.text}” – ${w.confidence}% confidence`}
+                      className="absolute rounded-[2px] border border-amber-500 bg-amber-200/40"
+                      style={{
+                        left: pct(w.bbox.x0, p.width),
+                        top: pct(w.bbox.y0, p.height),
+                        width: pct(w.bbox.x1 - w.bbox.x0, p.width),
+                        height: pct(w.bbox.y1 - w.bbox.y0, p.height),
+                      }}
+                    />
+                  ))}
+                  {highlight && highlight.page === p.page && (
+                    <div
+                      ref={boxRef}
+                      className="pointer-events-none absolute rounded-sm border-2 border-brand-500 bg-brand-500/10 ring-4 ring-brand-500/20"
+                      style={{
+                        left: `calc(${pct(highlight.x0, p.width)} - 4px)`,
+                        top: `calc(${pct(highlight.y0, p.height)} - 4px)`,
+                        width: `calc(${pct(highlight.x1 - highlight.x0, p.width)} + 8px)`,
+                        height: `calc(${pct(highlight.y1 - highlight.y0, p.height)} + 8px)`,
+                      }}
+                    />
+                  )}
+                </div>
+              </section>
+            );
+          })}
         </div>
       </div>
     </div>
