@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { connection } from "next/server";
-import { EPHEMERAL_STORAGE, HOSTING, INBOX_DIR, MAX_REQUEST_BYTES, OCR_CACHE_DIR, OCR_LANGS } from "@/lib/config";
+import { EPHEMERAL_STORAGE, HOSTING, INBOX_DIR, MAX_REQUEST_BYTES, OCR_CACHE_DIR, OCR_LANGS, REMOTE_DB } from "@/lib/config";
 import { dbHealth } from "@/lib/db";
 
 /** Is the database reachable, is OCR language data present, is storage permanent? */
@@ -11,9 +11,14 @@ export async function GET() {
     lang: l,
     cached: fs.existsSync(path.join(OCR_CACHE_DIR, `${l}.traineddata`)),
   }));
-  const storage = { hosting: HOSTING, ephemeral: EPHEMERAL_STORAGE, maxUploadBytes: MAX_REQUEST_BYTES };
+  const storage = {
+    hosting: HOSTING,
+    ephemeral: EPHEMERAL_STORAGE,
+    files: REMOTE_DB ? "database" : "filesystem",
+    maxUploadBytes: MAX_REQUEST_BYTES,
+  };
   try {
-    const database = dbHealth();
+    const database = await dbHealth();
     return Response.json({
       ok: true,
       database,

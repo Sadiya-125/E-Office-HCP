@@ -38,8 +38,8 @@ function localStamp(iso: string) {
 /** CSV of every ticket matching the current filters (opens in Excel / LibreOffice). */
 export async function GET(request: NextRequest) {
   await connection();
-  return handle(() => {
-    const rows = exportTickets(Object.fromEntries(request.nextUrl.searchParams) as ListParams);
+  return handle(async () => {
+    const rows = await exportTickets(Object.fromEntries(request.nextUrl.searchParams) as ListParams);
     const csv = [COLS.map((c) => c[0]).join(","), ...rows.map((t) =>
         COLS.map(([, k]) =>
           cell(k === "scannedAt" ? localStamp(t.scannedAt) : k === "needsReview" ? (t.needsReview ? "Yes" : "No") : t[k]),

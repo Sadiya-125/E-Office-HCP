@@ -19,6 +19,8 @@ const nextConfig: NextConfig = {
       "./node_modules/pdfjs-dist/cmaps/**/*",
       // pdf.js loads its canvas at runtime; includes the platform binary (linux-x64 on Vercel)
       "./node_modules/@napi-rs/**/*",
+      // Tesseract language data seeded into the OCR cache (no CDN download on cold starts)
+      "./tessdata/**/*",
     ],
   },
   turbopack: {

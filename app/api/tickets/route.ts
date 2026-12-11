@@ -5,13 +5,13 @@ import { createTicketFromScan, listTickets, type ListParams } from "@/lib/ticket
 /** Search, filter, sort and page tickets. See ListParams for the query string. */
 export async function GET(request: NextRequest) {
   await connection();
-  return handle(() => {
+  return handle(async () => {
     const params = Object.fromEntries(request.nextUrl.searchParams) as ListParams;
-    return Response.json(listTickets(params));
+    return Response.json(await listTickets(params));
   });
 }
 
 /** Create a ticket from a reviewed scan. */
 export async function POST(request: Request) {
-  return handle(async () => Response.json(createTicketFromScan(await request.json()), { status: 201 }));
+  return handle(async () => Response.json(await createTicketFromScan(await request.json()), { status: 201 }));
 }

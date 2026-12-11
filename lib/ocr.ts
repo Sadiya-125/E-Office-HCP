@@ -1,24 +1,30 @@
 import "server-only";
+import fs from "node:fs";
 import path from "node:path";
 import sharp, { type Sharp } from "sharp";
 import { createWorker, type Worker } from "tesseract.js";
-import { MAX_PDF_PAGES, OCR_CACHE_DIR, OCR_LANGS } from "./config";
+import { MAX_PDF_PAGES, OCR_CACHE_DIR, OCR_LANGS, TESSDATA_SEED_DIR } from "./config";
 import type { BBox, OcrWord } from "./types";
 
 export type OcrLine = { page: number; text: string; words: OcrWord[] };
 
-export type OcrPage = {
+/**
+ * One rendered page, ready to store. `lines` is filled immediately for digital-PDF
+ * pages (read from the text layer — no Tesseract needed); `ocrImage` is the cleaned-up
+ * PNG Tesseract reads for scans and photos. Keeping the two separate lets the slow
+ * recognize step run later, a few pages per request on time-limited hosts.
+ */
+export type PreparedPage = {
   page: number;
   width: number;
   height: number;
   method: "text-layer" | "tesseract";
   confidence: number;
+  lines: OcrLine[];
   /** JPEG the operator sees; word boxes are in this image's pixel space. */
   displayImage: Buffer;
-  lines: OcrLine[];
+  ocrImage: Buffer | null;
 };
-
-export type OcrResult = { pages: OcrPage[]; text: string; confidence: number; engine: string };
 
 // ---------------------------------------------------------------- Tesseract worker
 
@@ -26,9 +32,22 @@ declare global {
   var __ocrWorker: Promise<Worker> | undefined;
 }
 
+/** Copy the traineddata bundled in the repo into the cache dir, so a cold instance does not hit the CDN. */
+function seedTessdata() {
+  fs.mkdirSync(OCR_CACHE_DIR, { recursive: true });
+  for (const lang of OCR_LANGS.split("+")) {
+    const src = path.join(TESSDATA_SEED_DIR, `${lang}.traineddata`);
+    const dst = path.join(OCR_CACHE_DIR, `${lang}.traineddata`);
+    try {
+      if (fs.existsSync(src) && !fs.existsSync(dst)) fs.copyFileSync(src, dst);
+    } catch {}
+  }
+}
+
 function getWorker(): Promise<Worker> {
   if (!globalThis.__ocrWorker) {
     globalThis.__ocrWorker = (async () => {
+      seedTessdata();
       const worker = await createWorker(OCR_LANGS, 1 /* LSTM engine */, { cachePath: OCR_CACHE_DIR });
       await worker.setParameters({ preserve_interword_spaces: "1" });
       return worker;
@@ -44,7 +63,8 @@ type TBlock = {
   paragraphs: { lines: { words: { text: string; confidence: number; bbox: Omit<BBox, "page"> }[] }[] }[];
 };
 
-async function tesseractPage(image: Buffer, page: number): Promise<{ lines: OcrLine[]; confidence: number }> {
+/** OCR one prepared page image (the greyscale PNG produced by prepareDocument). */
+export async function ocrPageImage(image: Buffer, page: number): Promise<{ lines: OcrLine[]; confidence: number }> {
   const worker = await getWorker();
   const { data } = await worker.recognize(image, {}, { text: true, blocks: true });
   const lines: OcrLine[] = [];
@@ -97,14 +117,13 @@ async function prepareImage(input: Sharp) {
   return { display, forOcr, width: resized.info.width, height: resized.info.height };
 }
 
-async function ocrImage(buffer: Buffer): Promise<OcrPage[]> {
+async function prepareImageDocument(buffer: Buffer): Promise<PreparedPage[]> {
   const meta = await sharp(buffer, { failOn: "none" }).metadata();
   const pageCount = Math.min(meta.pages ?? 1, MAX_PDF_PAGES); // multi-page TIFF from scanners
-  const pages: OcrPage[] = [];
+  const pages: PreparedPage[] = [];
   for (let i = 0; i < pageCount; i++) {
     const img = await prepareImage(sharp(buffer, { failOn: "none", page: i }));
-    const { lines, confidence } = await tesseractPage(img.forOcr, i + 1);
-    pages.push({ page: i + 1, width: img.width, height: img.height, method: "tesseract", confidence, displayImage: img.display, lines });
+    pages.push({ page: i + 1, width: img.width, height: img.height, method: "tesseract", confidence: 0, lines: [], displayImage: img.display, ocrImage: img.forOcr });
   }
   return pages;
 }
@@ -160,7 +179,7 @@ function toLine(words: (OcrWord & { cy: number })[], page: number): OcrLine {
   return { page, text: sorted.map((w) => w.text).join(" "), words: sorted };
 }
 
-async function ocrPdf(buffer: Buffer): Promise<OcrPage[]> {
+async function preparePdfDocument(buffer: Buffer): Promise<PreparedPage[]> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   // pdf.js wants forward slashes and a trailing slash, also on Windows
   const pdfRoot = path.join(process.cwd(), "node_modules", "pdfjs-dist").replace(/\\/g, "/");
@@ -172,7 +191,7 @@ async function ocrPdf(buffer: Buffer): Promise<OcrPage[]> {
     verbosity: 0,
   });
   const doc = await loading.promise;
-  const pages: OcrPage[] = [];
+  const pages: PreparedPage[] = [];
   try {
     for (let n = 1; n <= Math.min(doc.numPages, MAX_PDF_PAGES); n++) {
       const page = await doc.getPage(n);
@@ -195,12 +214,12 @@ async function ocrPdf(buffer: Buffer): Promise<OcrPage[]> {
       const height = Math.ceil(viewport.height);
 
       if (hasTextLayer) {
-        pages.push({ page: n, width, height, method: "text-layer", confidence: 100, displayImage: display, lines: textLayerLines(items, n, scale, base.height) });
+        // read from the text layer now: exact, instant, no Tesseract call
+        pages.push({ page: n, width, height, method: "text-layer", confidence: 100, displayImage: display, ocrImage: null, lines: textLayerLines(items, n, scale, base.height) });
       } else {
         // scanned page: same clean-up as photos/scans (box coordinates follow the prepared image)
         const img = await prepareImage(sharp(png));
-        const { lines, confidence } = await tesseractPage(img.forOcr, n);
-        pages.push({ page: n, width: img.width, height: img.height, method: "tesseract", confidence, displayImage: img.display, lines });
+        pages.push({ page: n, width: img.width, height: img.height, method: "tesseract", confidence: 0, displayImage: img.display, ocrImage: img.forOcr, lines: [] });
       }
       page.cleanup();
     }
@@ -212,13 +231,11 @@ async function ocrPdf(buffer: Buffer): Promise<OcrPage[]> {
 
 // ---------------------------------------------------------------- Entry point
 
-export async function runOcr(buffer: Buffer, mimeType: string): Promise<OcrResult> {
-  const pages = mimeType === "application/pdf" ? await ocrPdf(buffer) : await ocrImage(buffer);
-  const text = pages.map((p) => p.lines.map((l) => l.text).join("\n")).join("\n\n");
-  const allWords = pages.flatMap((p) => p.lines.flatMap((l) => l.words));
-  const confidence = allWords.length ? Math.round(allWords.reduce((s, w) => s + w.confidence, 0) / allWords.length) : 0;
-  const methods = new Set(pages.map((p) => p.method));
-  const engine = [...methods].map((m) => (m === "tesseract" ? `tesseract.js (${OCR_LANGS})` : "pdf.js text layer")).join(" + ");
-  return { pages, text, confidence, engine };
+/**
+ * Split a document into pages: render the display image for each, read digital-PDF text
+ * layers right away, and produce the prepared PNG for pages that still need Tesseract.
+ * Runs in well under a second per page — no OCR here.
+ */
+export async function prepareDocument(buffer: Buffer, mimeType: string): Promise<PreparedPage[]> {
+  return mimeType === "application/pdf" ? preparePdfDocument(buffer) : prepareImageDocument(buffer);
 }
-

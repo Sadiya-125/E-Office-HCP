@@ -55,7 +55,10 @@ export type ScanResult = {
   sha256: string;
   scannedAt: string;
   source: "upload" | "inbox";
-  status: "pending" | "ticketed" | "discarded";
+  /** "processing" = still being OCR'd (see progress); "pending" = ready for review. */
+  status: "processing" | "pending" | "ticketed" | "discarded";
+  /** Pages OCR'd so far, while status is "processing". */
+  progress: { done: number; total: number } | null;
   ocrText: string;
   ocrConfidence: number;
   ocrEngine: string;

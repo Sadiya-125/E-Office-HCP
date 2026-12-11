@@ -32,14 +32,16 @@
 | Image pre-processing | **sharp** (libvips) | Apache-2.0 | Fast orientation fix, resize, denoise, normalise; multi-page TIFF |
 | PDF | **pdf.js** (`pdfjs-dist`) + **@napi-rs/canvas** | Apache-2.0 / MIT | Reads the text layer of digital PDFs; renders scanned PDFs for OCR |
 | Date parsing | **chrono-node** (en-GB, day-first) | MIT | "14-11-2026", "Dt.03/10/2026" and "21 November 2026" all parse |
-| Database and search | **SQLite** through Node's built-in `node:sqlite`, **FTS5** full-text index | Public domain | Zero setup; ranked prefix search with stemming (bm25) and highlighted snippets |
-| Storage | Local file system (`data/uploads`, `data/pages`) | – | Originals kept byte for byte; easy to back up |
+| Database and search | **SQLite** through Node's built-in `node:sqlite`, **FTS5** full-text index; on serverless hosts the same SQLite dialect runs on **Turso (libSQL)** behind an async facade (`lib/db.ts`) | Public domain | Zero setup locally; free hosted database on Vercel; ranked prefix search with stemming (bm25) and highlighted snippets |
+| Storage | Local file system (`data/uploads`, `data/pages`); on serverless, file blobs live in the `files` table of the same database (`lib/store.ts`) | – | Originals kept byte for byte; easy to back up |
 
 Measured on the sample documents: about 2 s OCR per scanned page, about 0.2 s for a digital PDF, and 93–94 % mean word confidence on the generated sample scans (real scans of worn paper will score lower; that is what the review step is for). Searches over the POC data take about 30 ms.
 
 ## Data model (SQLite)
 
-- **scans**: one row per uploaded file: name, type, size, `sha256`, stored path, source (upload or inbox), **`scanned_at`**, OCR text, confidence, engine, timing, page images, low-confidence words, extracted fields (JSON, with confidence and box per field), extra parameters, every date found, and status (`pending`, `ticketed` or `discarded`).
+- **scans**: one row per uploaded file: name, type, size, `sha256`, stored path / blob key, source (upload or inbox), **`scanned_at`**, OCR text, confidence, engine, timing, page images, low-confidence words, extracted fields (JSON, with confidence and box per field), extra parameters, every date found, and status (`processing`, `pending`, `ticketed` or `discarded`).
+- **scan_pages**: per-page OCR state so a long document is processed a few pages per request — page, method, status, the prepared image key, and the OCR lines once read. Digital-PDF pages are already `done` at ingest (text layer); Tesseract pages flip to `done` one call at a time until the scan becomes `pending`.
+- **files**: on hosts without a persistent filesystem, file blobs (originals + page images) keyed by path; on self-hosted deployments the same keys point under `DATA_DIR` and this table is unused.
 - **tickets**:
   - `ticket_no` and a link to its scan;
   - status, priority, requisition no., subject, requested by, addressed to, department, reference, contact, description;
@@ -54,8 +56,9 @@ Measured on the sample documents: about 2 s OCR per scanned page, about 0.2 s fo
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/scans` (multipart `file`, repeatable) | OCR + extract, returns scans awaiting review and per-file errors |
-| `GET /api/scans` | Review queue |
+| `POST /api/scans` (multipart `file`, repeatable) | Store + render pages, start OCR, return scans with per-file errors |
+| `POST /api/scans/:id/process` | OCR the next batch of pages; repeat until `done` (keeps each request inside function-time limits) |
+| `GET /api/scans` | Review queue (pending, plus scans still being read) |
 | `GET` and `DELETE /api/scans/:id` | Scan detail, or discard |
 | `GET /api/scans/:id/file`, `/pages/:n` | Original file, rendered page image |
 | `GET` and `POST /api/inbox` | Scanner-folder status, or import |

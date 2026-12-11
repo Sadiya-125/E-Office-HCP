@@ -9,29 +9,31 @@
 | **About 1 GB RAM, 1 vCPU** | Enough for one operator scanning steadily. |
 | **Login protection** | Requisitions are internal documents. Set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` on every deployment that can be reached from a network (see `proxy.ts`). |
 
-### Vercel: works as a demo, not for real records
+### Vercel: production-capable with a Turso database
 
-Vercel runs Next.js as serverless functions:
-- the file system is read-only apart from a temporary `/tmp` that is wiped;
-- each request may run on a fresh instance;
-- function time is capped.
+Vercel runs Next.js as serverless functions — no writable disk, capped request time — so the app switches to **Turso** (hosted SQLite/libSQL, free tier, no card required) for everything that must persist:
 
-On Vercel the app detects the platform and keeps its data in `/tmp`. It runs, and you can scan, review and search, but **tickets and scans are lost whenever Vercel recycles the instance** (typically within hours), and separate instances don't share data. The app shows no warning about this; `/api/health` reports it as `"ephemeral": true`. Two more Vercel limits:
+- tickets, scans, OCR state and the full-text index live in the Turso database;
+- the original files and page images are stored as blobs in the same database;
+- OCR runs in short page batches across several requests (`POST /api/scans/:id/process`), so no request ever nears the function-time cap;
+- `tessdata/eng.traineddata` is bundled, so cold instances don't download language data.
 
-- Each upload request must be under **4.5 MB**. The app sends one file per request and explains when a file is too big; scan at 200–300 dpi in greyscale to stay under the limit.
-- The scanner hot folder does not apply, because there is no shared folder on Vercel.
+**Setup:**
 
-For permanent records on Vercel you would need to:
+1. Create a free account at https://turso.tech → **Create database** (region closest to the office). Copy the database URL and create an auth token.
+2. In the Vercel project → **Settings → Environment Variables**:
+   - `TURSO_DATABASE_URL` = `libsql://your-db-xxx.turso.io`
+   - `TURSO_AUTH_TOKEN` = the token
+3. Deploy. Check `https://<app>.vercel.app/api/health` — it reports `"engine": "libsql"`, `"files": "database"`, `"ephemeral": false`.
 
-1. Replace SQLite with hosted PostgreSQL (Vercel Postgres / Neon) using `tsvector` full-text search.
-2. Store originals and page images in Vercel Blob or S3.
-3. Run OCR in a background job (Inngest, QStash, or a separate worker) and raise the function `maxDuration`.
+Without `TURSO_*` variables the Vercel deployment still runs but keeps everything in `/tmp` — **records are lost whenever the instance is recycled**, and `/api/health` reports `"ephemeral": true`. Two Vercel limits apply either way:
 
-That is a worthwhile production step (see ARCHITECTURE.md), but it is a rewrite of `lib/db.ts`, `lib/tickets.ts` and `lib/scans.ts`, not a configuration change.
+- Each upload request must be under **4.5 MB** (the app explains when a file is too big; scan at 200–300 dpi in greyscale).
+- The scanner hot folder does not apply — there is no shared folder on Vercel.
 
-A lighter middle path is the **split deployment** below: Vercel keeps serving the pages but hands every `/api/*` call to a container host that can store files and run OCR without a function-time cap.
+For a multi-user production deployment with heavier search/storage needs, see "Path to production" in ARCHITECTURE.md (PostgreSQL, object storage, job queue).
 
-**Recommended instead:** a host that runs a Docker container with a mounted volume. All of the following use the `Dockerfile` in this repo unchanged.
+**Alternative:** a host that runs a Docker container with a mounted volume — the app then uses its embedded SQLite and the file system, no Turso needed. All of the following use the `Dockerfile` in this repo unchanged.
 
 ---
 
@@ -128,12 +130,12 @@ To keep it running after logout, use a service manager: **NSSM** on Windows (`ns
 
 ## Checklist for any host
 
-- [ ] `DATA_DIR` is on a persistent volume, and **only one instance** runs against it.
+- [ ] Self-hosted/container: `DATA_DIR` is on a persistent volume, and **only one instance** runs against it. Vercel: `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` are set.
 - [ ] `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` are set (or the server is reachable only inside the office network).
 - [ ] HTTPS is in front of it (managed platforms do this automatically).
-- [ ] `/api/health` returns `"ok": true`.
-- [ ] Back up the volume (the database plus `uploads/`) daily.
-- [ ] The first OCR run downloads `eng.traineddata` (about 5 MB) from the jsDelivr CDN. On a server with no internet access, copy `.ocr-cache/eng.traineddata` into `$OCR_CACHE_DIR` beforehand.
+- [ ] `/api/health` returns `"ok": true` and `"ephemeral": false`.
+- [ ] Back up the volume (the database plus `uploads/`) daily — or the Turso database (Turso has point-in-time restore on paid plans).
+- [ ] `eng.traineddata` ships in `tessdata/`; other languages set via `OCR_LANGS` download on first OCR run from the jsDelivr CDN. On a server with no internet access, copy `tessdata/<lang>.traineddata` into `$OCR_CACHE_DIR` beforehand.
 
 ---
 

@@ -11,7 +11,7 @@ Every ticket keeps two dates:
 
 The original scan is kept with the ticket, so anyone can check the extracted values later.
 
-Everything is open source and runs on one machine. There are no cloud services, no Docker, and nothing else to install.
+Everything is open source. Locally it runs on one machine with no cloud services, no Docker, and nothing else to install; on serverless hosts (Vercel) it keeps the same feature set backed by a hosted SQLite (Turso) — see `docs/DEPLOYMENT.md`.
 
 ## Run it
 
@@ -22,7 +22,7 @@ npm install
 npm run dev          # http://localhost:3000
 ```
 
-The first OCR run downloads the English language data (`eng.traineddata`, about 5 MB) into `.ocr-cache/`. After that, OCR runs offline. On a machine with no internet access, copy `.ocr-cache/` over from a machine that has run it once.
+The English language data (`eng.traineddata`, about 5 MB) ships in `tessdata/` and is copied into `.ocr-cache/` on first use, so OCR runs offline from the start. Extra languages (`OCR_LANGS=eng+tel+urd`) download once into `.ocr-cache/` — on a machine with no internet access, copy the `*.traineddata` files over from a machine that has run it once.
 
 To run in production mode: `npm run build && npm start`.
 

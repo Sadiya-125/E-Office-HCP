@@ -10,6 +10,7 @@ import { ConfidencePill, LOW_CONFIDENCE, Spinner } from "./ui";
 
 type InboxInfo = { path: string; waiting: number };
 type UploadResult = { scans: ScanResult[]; errors: { fileName: string; error: string }[] };
+type ProcessResult = { scan: ScanResult; done: boolean; processed: number; total: number };
 
 const REQUIRED: FieldKey[] = ["requisitionNo", "subject", "documentDate"];
 const OPERATOR_KEY = "rd-operator";
@@ -111,6 +112,36 @@ export function ScanWorkspace() {
     };
   }, [autoImport, busy, importInbox]);
 
+  /** Keep OCR going on a scan until every page is read (a few pages per request on time-limited hosts). */
+  const finishProcessing = useCallback(
+    async (scanId: number, label: string) => {
+      for (;;) {
+        const r = await api<ProcessResult>(`/api/scans/${scanId}/process`, {
+          method: "POST",
+          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+        });
+        if (r.done) return r.scan;
+        setBusy(`Reading text from ${label} (page ${r.processed} of ${r.total})…`);
+      }
+    },
+    [],
+  );
+
+  const resumeProcessing = useCallback(
+    async (scan: ScanResult) => {
+      setBusy(`Reading text from ${scan.fileName}…`);
+      try {
+        await finishProcessing(scan.id, scan.fileName);
+        await refresh(scan.id);
+      } catch (e) {
+        setErrors([friendlyError(e, "Reading took too long — try again.")]);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [finishProcessing, refresh],
+  );
+
   async function upload(files: FileList | File[] | null) {
     const list = Array.from(files ?? []);
     if (!list.length) return;
@@ -155,7 +186,18 @@ export function ScanWorkspace() {
           problems.push(`${file.name}: ${body.error}`);
         } else {
           problems.push(...body.errors.map((e) => `${e.fileName}: ${e.error}`));
-          firstId ??= body.scans[0]?.id;
+          const scan = body.scans[0];
+          if (scan) {
+            firstId ??= scan.id;
+            // a long document returns mid-OCR: keep it going until every page is read
+            if (scan.status === "processing") {
+              try {
+                await finishProcessing(scan.id, file.name);
+              } catch (e) {
+                problems.push(`${file.name}: ${friendlyError(e, "reading is taking too long — click it in the queue to continue.")}`);
+              }
+            }
+          }
         }
       }
       setErrors(problems);
@@ -242,6 +284,10 @@ export function ScanWorkspace() {
               <li key={s.id}>
                 <button
                   onClick={() => {
+                    if (s.status === "processing") {
+                      resumeProcessing(s);
+                      return;
+                    }
                     setSelectedId(s.id);
                     setCreated(null);
                   }}
@@ -250,9 +296,15 @@ export function ScanWorkspace() {
                   <div className="truncate text-sm font-medium text-slate-800">{s.fields.subject.value || s.fileName}</div>
                   <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
                     <span className="truncate">{s.fileName}</span>
-                    <span className={`ml-auto shrink-0 tabular-nums ${s.ocrConfidence < LOW_CONFIDENCE ? "text-amber-700" : ""}`}>
-                      {s.ocrConfidence}%
-                    </span>
+                    {s.status === "processing" ? (
+                      <span className="ml-auto shrink-0 font-medium tabular-nums text-brand-600">
+                        reading {s.progress?.done ?? 0}/{s.progress?.total ?? "?"}
+                      </span>
+                    ) : (
+                      <span className={`ml-auto shrink-0 tabular-nums ${s.ocrConfidence < LOW_CONFIDENCE ? "text-amber-700" : ""}`}>
+                        {s.ocrConfidence}%
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-400">
                     {s.source === "inbox" ? "Scanner" : "Upload"} · {fmtDateTime(s.scannedAt)}
@@ -293,7 +345,17 @@ export function ScanWorkspace() {
             </Link>
           </div>
         )}
-        {selected ? (
+        {selected && selected.status === "processing" ? (
+          <div className="card grid h-80 place-items-center p-6 text-center text-sm text-slate-500">
+            <div>
+              <div className="text-base font-medium text-slate-700">Still reading this document</div>
+              {selected.progress ? `${selected.progress.done} of ${selected.progress.total} pages done. ` : ""}
+              <button className="font-medium text-brand-600 underline" disabled={!!busy} onClick={() => resumeProcessing(selected)}>
+                Continue reading
+              </button>
+            </div>
+          </div>
+        ) : selected ? (
           <ReviewPanel
             key={selected.id}
             scan={selected}

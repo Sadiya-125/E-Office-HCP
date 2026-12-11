@@ -4,5 +4,5 @@ import { stats } from "@/lib/tickets";
 
 export async function GET() {
   await connection();
-  return handle(() => Response.json(stats()));
+  return handle(async () => Response.json(await stats()));
 }

@@ -1,6 +1,6 @@
 import "server-only";
 import { LOW_CONFIDENCE } from "./config";
-import { db, nextCounter, tx } from "./db";
+import { db, nextCounter, tx, type Db, type SqlValue } from "./db";
 import { UserError, getScanRow, rowToScan } from "./scans";
 import type {
   ExtraParam,
@@ -104,43 +104,43 @@ function rowToTicket(r: TicketRow, withText = false): Ticket {
 const isoDate = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 const str = (v: unknown, max = 2000) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
-function reindex(id: number) {
-  const conn = db();
-  const r = conn
-    .prepare(
-      `SELECT t.*, s.ocr_text FROM tickets t LEFT JOIN scans s ON s.id = t.scan_id WHERE t.id = ?`,
-    )
-    .get(id) as TicketRow;
-  conn.prepare("DELETE FROM tickets_fts WHERE rowid = ?").run(id);
+async function reindex(conn: Db, id: number) {
+  const r = (await conn.get<TicketRow>(
+    `SELECT t.*, s.ocr_text FROM tickets t LEFT JOIN scans s ON s.id = t.scan_id WHERE t.id = ?`,
+    id,
+  ))!;
+  await conn.run("DELETE FROM tickets_fts WHERE rowid = ?", id);
   const extras = (JSON.parse(r.extras_json) as ExtraParam[]).map((e) => `${e.label} ${e.value}`).join(" ");
-  conn
-    .prepare(
-      `INSERT INTO tickets_fts (rowid, ticket_no, requisition_no, subject, requested_by, addressed_to, department,
-         reference_no, contact, description, tags, notes, extras, ocr_text)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      id,
-      r.ticket_no,
-      r.requisition_no,
-      r.subject,
-      r.requested_by,
-      r.addressed_to,
-      r.department,
-      r.reference_no,
-      r.contact,
-      r.description,
-      (JSON.parse(r.tags_json) as string[]).join(" "),
-      r.notes,
-      extras,
-      r.ocr_text ?? "",
-    );
+  await conn.run(
+    `INSERT INTO tickets_fts (rowid, ticket_no, requisition_no, subject, requested_by, addressed_to, department,
+       reference_no, contact, description, tags, notes, extras, ocr_text)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id,
+    r.ticket_no,
+    r.requisition_no,
+    r.subject,
+    r.requested_by,
+    r.addressed_to,
+    r.department,
+    r.reference_no,
+    r.contact,
+    r.description,
+    (JSON.parse(r.tags_json) as string[]).join(" "),
+    r.notes,
+    extras,
+    r.ocr_text ?? "",
+  );
 }
 
-function logEvent(ticketId: number, actor: string, action: string, detail = "") {
-  db()
-    .prepare("INSERT INTO ticket_events (ticket_id, at, actor, action, detail) VALUES (?, ?, ?, ?, ?)")
-    .run(ticketId, new Date().toISOString(), actor, action, detail);
+async function logEvent(conn: Db, ticketId: number, actor: string, action: string, detail = "") {
+  await conn.run(
+    "INSERT INTO ticket_events (ticket_id, at, actor, action, detail) VALUES (?, ?, ?, ?, ?)",
+    ticketId,
+    new Date().toISOString(),
+    actor,
+    action,
+    detail,
+  );
 }
 
 // ------------------------------------------------------------------ create
@@ -157,11 +157,12 @@ export type CreateTicketInput = {
   flagForReview?: boolean;
 };
 
-export function createTicketFromScan(input: CreateTicketInput): Ticket {
-  const scanRow = getScanRow(Number(input.scanId));
+export async function createTicketFromScan(input: CreateTicketInput): Promise<Ticket> {
+  const conn = await db();
+  const scanRow = await getScanRow(conn, Number(input.scanId));
   if (!scanRow) throw new UserError("Scan not found", 404);
   if (scanRow.status !== "pending") throw new UserError("This scan has already been turned into a ticket or discarded.", 409);
-  const scan = rowToScan(scanRow);
+  const scan = await rowToScan(conn, scanRow);
 
   const values = {} as Record<FieldKey, string>;
   const lowFields: FieldKey[] = [];
@@ -187,72 +188,71 @@ export function createTicketFromScan(input: CreateTicketInput): Ticket {
     .filter((e) => e.label && e.value)
     .slice(0, 60);
 
-  const id = tx(() => {
+  const id = await tx(async (txc) => {
     const year = new Date().getFullYear();
-    const ticketNo = `REQ-${year}-${String(nextCounter(`ticket-${year}`)).padStart(5, "0")}`;
-    const row = db()
-      .prepare(
-        `INSERT INTO tickets (ticket_no, scan_id, status, priority, requisition_no, subject, requested_by, addressed_to,
-           department, reference_no, contact, description, document_date, scanned_at, created_at, updated_at,
-           created_by, assigned_to, tags_json, notes, extras_json, ocr_confidence, needs_review, low_fields_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-      )
-      .get(
-        ticketNo,
-        scan.id,
-        status,
-        values.priority || "Normal",
-        values.requisitionNo,
-        values.subject,
-        values.requestedBy,
-        values.addressedTo,
-        values.department,
-        values.referenceNo,
-        values.contact,
-        values.description,
-        documentDate,
-        scan.scannedAt,
-        now,
-        now,
-        actor,
-        str(input.assignedTo, 100),
-        JSON.stringify(tags),
-        str(input.notes, 4000),
-        JSON.stringify(extras),
-        scan.ocrConfidence,
-        needsReview ? 1 : 0,
-        JSON.stringify(lowFields),
-      ) as { id: number };
-    db().prepare("UPDATE scans SET status = 'ticketed' WHERE id = ?").run(scan.id);
+    const ticketNo = `REQ-${year}-${String(await nextCounter(txc, `ticket-${year}`)).padStart(5, "0")}`;
+    const row = await txc.get<{ id: number }>(
+      `INSERT INTO tickets (ticket_no, scan_id, status, priority, requisition_no, subject, requested_by, addressed_to,
+         department, reference_no, contact, description, document_date, scanned_at, created_at, updated_at,
+         created_by, assigned_to, tags_json, notes, extras_json, ocr_confidence, needs_review, low_fields_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      ticketNo,
+      scan.id,
+      status,
+      values.priority || "Normal",
+      values.requisitionNo,
+      values.subject,
+      values.requestedBy,
+      values.addressedTo,
+      values.department,
+      values.referenceNo,
+      values.contact,
+      values.description,
+      documentDate,
+      scan.scannedAt,
+      now,
+      now,
+      actor,
+      str(input.assignedTo, 100),
+      JSON.stringify(tags),
+      str(input.notes, 4000),
+      JSON.stringify(extras),
+      scan.ocrConfidence,
+      needsReview ? 1 : 0,
+      JSON.stringify(lowFields),
+    );
+    await txc.run("UPDATE scans SET status = 'ticketed' WHERE id = ?", scan.id);
     const corrected = FIELD_DEFS.filter(
       (f) => scan.fields[f.key]?.value !== values[f.key] && values[f.key],
     ).map((f) => f.label);
-    logEvent(
-      row.id,
+    await logEvent(
+      txc,
+      row!.id,
       actor,
       "created",
       `Created from ${scan.fileName} (OCR confidence ${scan.ocrConfidence}%).` +
         (corrected.length ? ` Operator corrected: ${corrected.map((c) => c.replace(/\.$/, "")).join(", ")}.` : ""),
     );
-    reindex(row.id);
-    return row.id;
+    await reindex(txc, row!.id);
+    return row!.id;
   });
-  return getTicket(id)!;
+  return (await getTicket(id))!;
 }
 
 // ------------------------------------------------------------------ read
 
-export function getTicket(id: number): (Ticket & { events: TicketEvent[] }) | null {
-  const r = db()
-    .prepare(
-      `SELECT t.*, s.file_name, s.pages_json, s.ocr_text FROM tickets t
-       LEFT JOIN scans s ON s.id = t.scan_id WHERE t.id = ?`,
-    )
-    .get(id) as TicketRow | undefined;
+export async function getTicket(id: number): Promise<(Ticket & { events: TicketEvent[] }) | null> {
+  const conn = await db();
+  const r = await conn.get<TicketRow>(
+    `SELECT t.*, s.file_name, s.pages_json, s.ocr_text FROM tickets t
+     LEFT JOIN scans s ON s.id = t.scan_id WHERE t.id = ?`,
+    id,
+  );
   if (!r) return null;
-  const events = db()
-    .prepare("SELECT id, at, actor, action, detail FROM ticket_events WHERE ticket_id = ? ORDER BY at DESC, id DESC")
-    .all(id) as TicketEvent[];
+  const events = await conn.all<TicketEvent>(
+    "SELECT id, at, actor, action, detail FROM ticket_events WHERE ticket_id = ? ORDER BY at DESC, id DESC",
+    id,
+  );
   return { ...rowToTicket(r, true), events };
 }
 
@@ -343,25 +343,27 @@ function orderBy(p: ListParams, fts: string | null) {
   return `ORDER BY ${nulls}${SORTS[key]} ${dir}, t.id DESC`;
 }
 
-export function listTickets(p: ListParams): TicketListResponse {
-  const conn = db();
+export async function listTickets(p: ListParams): Promise<TicketListResponse> {
+  const conn = await db();
   const page = Math.max(1, Number(p.page) || 1);
   const pageSize = Math.min(200, Math.max(5, Number(p.pageSize) || 25));
   const { from, where, args, fts } = buildWhere(p);
   const snippet = fts ? `, snippet(tickets_fts, -1, '[[', ']]', '…', 14) AS snippet` : "";
-  const rows = conn
-    .prepare(
-      `SELECT t.*, s.file_name, s.pages_json ${snippet} ${from} ${where} ${orderBy(p, fts)} LIMIT ? OFFSET ?`,
-    )
-    .all(...args, pageSize, (page - 1) * pageSize) as TicketRow[];
-  const total = (conn.prepare(`SELECT COUNT(*) AS n ${from} ${where}`).get(...args) as { n: number }).n;
+  const rows = await conn.all<TicketRow>(
+    `SELECT t.*, s.file_name, s.pages_json ${snippet} ${from} ${where} ${orderBy(p, fts)} LIMIT ? OFFSET ?`,
+    ...args,
+    pageSize,
+    (page - 1) * pageSize,
+  );
+  const total = (await conn.get<{ n: number }>(`SELECT COUNT(*) AS n ${from} ${where}`, ...args))!.n;
 
-  const facet = (col: "status" | "priority" | "department") => {
+  const facet = async (col: "status" | "priority" | "department") => {
     const w = buildWhere(p, col);
     const out: Record<string, number> = {};
-    for (const r of conn
-      .prepare(`SELECT t.${col} AS k, COUNT(*) AS n ${w.from} ${w.where} GROUP BY t.${col} ORDER BY n DESC LIMIT 50`)
-      .all(...w.args) as { k: string; n: number }[]) {
+    for (const r of await conn.all<{ k: string; n: number }>(
+      `SELECT t.${col} AS k, COUNT(*) AS n ${w.from} ${w.where} GROUP BY t.${col} ORDER BY n DESC LIMIT 50`,
+      ...w.args,
+    )) {
       if (r.k) out[r.k] = r.n;
     }
     return out;
@@ -372,25 +374,28 @@ export function listTickets(p: ListParams): TicketListResponse {
     total,
     page,
     pageSize,
-    facets: { status: facet("status"), priority: facet("priority"), department: facet("department") },
+    facets: { status: await facet("status"), priority: await facet("priority"), department: await facet("department") },
   };
 }
 
-export function exportTickets(p: ListParams): Ticket[] {
+export async function exportTickets(p: ListParams): Promise<Ticket[]> {
+  const conn = await db();
   const { from, where, args, fts } = buildWhere(p);
-  const rows = db()
-    .prepare(`SELECT t.*, s.file_name ${from} ${where} ${orderBy(p, fts)} LIMIT 20000`)
-    .all(...args) as TicketRow[];
+  const rows = await conn.all<TicketRow>(
+    `SELECT t.*, s.file_name ${from} ${where} ${orderBy(p, fts)} LIMIT 20000`,
+    ...args,
+  );
   return rows.map((r) => rowToTicket(r));
 }
 
 // ------------------------------------------------------------------ update
 
-export function updateTicket(id: number, patch: Record<string, unknown>, actor = "Commission Seat") {
-  const current = db().prepare("SELECT * FROM tickets WHERE id = ?").get(id) as TicketRow | undefined;
+export async function updateTicket(id: number, patch: Record<string, unknown>, actor = "Commission Seat") {
+  const conn = await db();
+  const current = await conn.get<TicketRow>("SELECT * FROM tickets WHERE id = ?", id);
   if (!current) throw new UserError("Ticket not found", 404);
   const sets: string[] = [];
-  const args: (string | number | null)[] = [];
+  const args: SqlValue[] = [];
   const changes: string[] = [];
 
   for (const [key, col] of Object.entries(COLUMNS) as [EditableKey, string][]) {
@@ -427,30 +432,28 @@ export function updateTicket(id: number, patch: Record<string, unknown>, actor =
     args.push(patch.needsReview ? 1 : 0);
     changes.push(patch.needsReview ? "flagged for review" : "marked as verified");
   }
-  if (!sets.length) return getTicket(id)!;
+  if (!sets.length) return getTicket(id);
 
-  tx(() => {
-    db()
-      .prepare(`UPDATE tickets SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`)
-      .run(...args, new Date().toISOString(), id);
-    for (const c of changes) logEvent(id, str(actor, 100) || "Commission Seat", "updated", c);
-    reindex(id);
+  await tx(async (txc) => {
+    await txc.run(`UPDATE tickets SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`, ...args, new Date().toISOString(), id);
+    for (const c of changes) await logEvent(txc, id, str(actor, 100) || "Commission Seat", "updated", c);
+    await reindex(txc, id);
   });
-  return getTicket(id)!;
+  return getTicket(id);
 }
 
 // ------------------------------------------------------------------ stats
 
-export function stats(): Stats {
-  const conn = db();
+export async function stats(): Promise<Stats> {
+  const conn = await db();
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const one = (sql: string, ...a: string[]) => (conn.prepare(sql).get(...a) as { n: number }).n;
+  const one = async (sql: string, ...a: string[]) => (await conn.get<{ n: number }>(sql, ...a))!.n;
   return {
-    total: one("SELECT COUNT(*) n FROM tickets"),
-    open: one("SELECT COUNT(*) n FROM tickets WHERE status <> 'Closed'"),
-    scannedToday: one("SELECT COUNT(*) n FROM tickets WHERE scanned_at >= ?", today.toISOString()),
-    needsReview: one("SELECT COUNT(*) n FROM tickets WHERE needs_review = 1"),
-    pendingScans: one("SELECT COUNT(*) n FROM scans WHERE status = 'pending'"),
+    total: await one("SELECT COUNT(*) n FROM tickets"),
+    open: await one("SELECT COUNT(*) n FROM tickets WHERE status <> 'Closed'"),
+    scannedToday: await one("SELECT COUNT(*) n FROM tickets WHERE scanned_at >= ?", today.toISOString()),
+    needsReview: await one("SELECT COUNT(*) n FROM tickets WHERE needs_review = 1"),
+    pendingScans: await one("SELECT COUNT(*) n FROM scans WHERE status IN ('pending', 'processing')"),
   };
 }

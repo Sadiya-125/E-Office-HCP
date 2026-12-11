@@ -26,6 +26,13 @@ for (const name of Object.keys(expected)) {
 const started = Date.now();
 const res = await fetch(`${BASE}/api/scans`, { method: "POST", body: form });
 const { scans, errors } = await res.json();
+// long documents come back still processing — keep the OCR loop going until every page is read
+for (let i = 0; i < scans.length; i++) {
+  while (scans[i].status === "processing") {
+    const r = await fetch(`${BASE}/api/scans/${scans[i].id}/process`, { method: "POST" }).then((x) => x.json());
+    scans[i] = r.scan;
+  }
+}
 console.log(`Uploaded ${scans.length} documents in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 check(errors.length === 0, `no upload errors ${errors.length ? JSON.stringify(errors) : ""}`);
 

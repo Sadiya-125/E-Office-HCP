@@ -11,8 +11,18 @@ const root = process.cwd();
 const SERVERLESS = !!(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const defaultDir = (local: string, tmp: string) => (SERVERLESS ? path.join("/tmp", tmp) : local);
 
-/** True when data lives in a temporary folder that will be lost (no DATA_DIR on a serverless host). */
-export const EPHEMERAL_STORAGE = SERVERLESS && !process.env.DATA_DIR;
+/**
+ * Remote database: when TURSO_DATABASE_URL (and TURSO_AUTH_TOKEN for a remote DB) is set,
+ * records and file blobs live in libSQL instead of the local SQLite file and disk —
+ * this is what makes a serverless deployment (Vercel) keep its data. `file:` URLs also
+ * work for testing the same code path locally.
+ */
+export const TURSO_URL = process.env.TURSO_DATABASE_URL;
+export const TURSO_TOKEN = process.env.TURSO_AUTH_TOKEN;
+export const REMOTE_DB = !!TURSO_URL;
+
+/** True when records will be lost: a serverless host with no remote database configured. */
+export const EPHEMERAL_STORAGE = SERVERLESS && !REMOTE_DB;
 export const HOSTING = process.env.VERCEL ? "vercel" : SERVERLESS ? "serverless" : "server";
 
 export const DATA_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.DATA_DIR ?? defaultDir("data", "requisition-data"));
@@ -23,6 +33,9 @@ export const INBOX_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.en
 export const DB_PATH = path.join(DATA_DIR, "requisitions.db");
 /** Tesseract language data is downloaded here once, then OCR runs fully offline. */
 export const OCR_CACHE_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.OCR_CACHE_DIR ?? defaultDir(".ocr-cache", "ocr-cache"));
+/** Traineddata bundled with the repo is copied into OCR_CACHE_DIR on first use, so a cold
+ *  serverless instance does not need the CDN (or internet access) to start OCR. */
+export const TESSDATA_SEED_DIR = path.resolve(/*turbopackIgnore: true*/ root, "tessdata");
 /** Largest request body the host accepts (Vercel functions reject bodies over 4.5 MB).
  *  Set MAX_REQUEST_BYTES when something in front of the server lowers the real limit —
  *  e.g. the API runs on Render but uploads still pass through Vercel's 4.5 MB cap. */
