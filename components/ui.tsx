@@ -1,17 +1,17 @@
 import type { ReactNode } from "react";
 
 const STATUS_STYLE: Record<string, string> = {
-  New: "bg-sky-50 text-sky-700 ring-sky-200",
-  "In Progress": "bg-violet-50 text-violet-700 ring-violet-200",
-  Pending: "bg-amber-50 text-amber-800 ring-amber-200",
-  Closed: "bg-slate-100 text-slate-600 ring-slate-200",
+  New: "bg-brand-50 text-brand-600 ring-brand-200",
+  "In Progress": "bg-violet-a/10 text-violet-a ring-violet-a/30",
+  Pending: "bg-mango/10 text-mango ring-mango/30",
+  Closed: "bg-leaf/10 text-leaf ring-leaf/30",
 };
 
 const PRIORITY_STYLE: Record<string, string> = {
-  "Most Urgent": "bg-red-600 text-white ring-red-600",
-  Immediate: "bg-red-50 text-red-700 ring-red-200",
-  Urgent: "bg-orange-50 text-orange-700 ring-orange-200",
-  Normal: "bg-white text-slate-500 ring-slate-200",
+  "Most Urgent": "bg-berry text-white ring-berry",
+  Immediate: "bg-berry/10 text-berry ring-berry/30",
+  Urgent: "bg-mango/10 text-mango ring-mango/30",
+  Normal: "bg-white text-mute ring-slate-200",
 };
 
 function Pill({ className, children, title }: { className: string; children: ReactNode; title?: string }) {
@@ -55,8 +55,8 @@ export function ConfidencePill({ confidence, source }: { confidence: number | nu
 export function StatCard({ label, value, hint, tone }: { label: string; value: number | string; hint?: string; tone?: "warn" }) {
   return (
     <div className="card px-4 py-3">
-      <div className="text-xs font-medium text-slate-500">{label}</div>
-      <div className={`mt-1 text-2xl font-semibold tabular-nums ${tone === "warn" && value ? "text-amber-700" : "text-slate-900"}`}>
+      <div className="text-xs font-medium text-mute">{label}</div>
+      <div className={`font-display mt-1 text-2xl font-semibold tabular-nums ${tone === "warn" && value ? "text-mango" : "text-ink"}`}>
         {value}
       </div>
       {hint && <div className="mt-0.5 text-xs text-slate-400">{hint}</div>}

@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const LINKS = [
   { href: "/", label: "Home", match: (p: string) => p === "/" },
   { href: "/tickets", label: "Tickets", match: (p: string) => p.startsWith("/tickets") },
+  { href: "/calendar", label: "Calendar", match: (p: string) => p.startsWith("/calendar") },
   { href: "/scan", label: "Scan & Review", match: (p: string) => p.startsWith("/scan") },
 ];
 
@@ -23,7 +24,7 @@ export function MainNavLinks({ pathname }: { pathname: string }) {
             key={l.href}
             href={l.href}
             className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm font-medium transition sm:px-3 ${
-              active ? "bg-brand-50 text-brand-700" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              active ? "bg-brand-50 text-brand-600" : "text-mute hover:bg-slate-100 hover:text-ink"
             }`}
           >
             {l.label}
