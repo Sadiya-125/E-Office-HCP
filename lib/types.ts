@@ -45,6 +45,8 @@ export type ScanPage = {
   method: "text-layer" | "tesseract";
   confidence: number;
   imageUrl: string;
+  /** Set on pages that belong to an attached document appended after the original scan. */
+  source?: string;
 };
 
 export type ScanResult = {
@@ -117,6 +119,11 @@ export type TicketFile = {
   fileSize: number;
   addedAt: string;
   addedBy: string;
+  /** "processing" = pages still being read (see progress); "done" = fully OCR'd and searchable. */
+  status: "processing" | "done";
+  progress: { done: number; total: number } | null;
+  ocrText: string;
+  pages: ScanPage[];
 };
 
 export type TicketEvent = {

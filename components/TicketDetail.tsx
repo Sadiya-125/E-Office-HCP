@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtBytes, fmtDateTime, fmtDocDate } from "@/lib/format";
-import type { ExtraParam, FieldKey, Ticket, TicketEvent, TicketFile } from "@/lib/types";
+import type { ExtraParam, FieldKey, ScanPage, Ticket, TicketEvent, TicketFile } from "@/lib/types";
 import { FIELD_DEFS, PRIORITIES, STATUSES } from "@/lib/types";
 import { DocumentViewer } from "./DocumentViewer";
 import { ExtrasEditor } from "./ScanWorkspace";
@@ -44,17 +44,38 @@ export function TicketDetail() {
   const [tab, setTab] = useState<"doc" | "text">("doc");
   const [find, setFind] = useState("");
   const attachRef = useRef<HTMLInputElement>(null);
+  const processingRef = useRef(new Set<number>());
 
   useEffect(() => {
     api<FullTicket>(`/api/tickets/${id}`)
       .then((t) => {
         setTicket(t);
         setDraft(toDraft(t));
+        for (const f of t.attachments) if (f.status !== "done") processFile(f.id);
       })
       .catch((e: Error) => setError(e.message));
-  }, [id]);
+  }, [id, processFile]);
 
   const dirty = useMemo(() => ticket && draft && JSON.stringify(toDraft(ticket)) !== JSON.stringify(draft), [ticket, draft]);
+
+  /** Original scan pages followed by each attachment's pages — one continuous viewer. */
+  const docPages = useMemo(() => {
+    if (!ticket) return [] as ScanPage[];
+    const out: ScanPage[] = [...ticket.pages];
+    for (const f of ticket.attachments) {
+      const base = out.length;
+      for (const p of f.pages) out.push({ ...p, page: base + p.page, source: p.source ?? f.fileName });
+    }
+    return out;
+  }, [ticket]);
+
+  /** Searchable text of the original plus every attached document. */
+  const fullOcrText = useMemo(() => {
+    if (!ticket) return "";
+    const parts = [ticket.ocrText ?? ""];
+    for (const f of ticket.attachments) if (f.ocrText) parts.push(`────── ${f.fileName} ──────\n\n${f.ocrText}`);
+    return parts.join("\n\n");
+  }, [ticket]);
 
   async function save(patch?: Partial<Draft> & { needsReview?: boolean }) {
     if (!draft) return;
@@ -78,6 +99,28 @@ export function TicketDetail() {
     }
   }
 
+  /** Keep OCR'ing an attached document until it reports done (a few pages per call). */
+  const processFile = useCallback(
+    async (fileId: number) => {
+      if (processingRef.current.has(fileId)) return;
+      processingRef.current.add(fileId);
+      try {
+        for (;;) {
+          const res = await fetch(`/api/tickets/${id}/files/${fileId}/process`, { method: "POST" });
+          const j = (await res.json().catch(() => null)) as { file?: TicketFile; error?: string } | null;
+          if (!res.ok) throw new Error(j?.error ?? `Processing failed (${res.status})`);
+          if (j?.file) setTicket((prev) => (prev ? { ...prev, attachments: prev.attachments.map((a) => (a.id === fileId ? j.file! : a)) } : prev));
+          if (!j?.file || j.file.status === "done") break;
+        }
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        processingRef.current.delete(fileId);
+      }
+    },
+    [id],
+  );
+
   async function attach(file: File | null) {
     if (!file) return;
     setUploading(true);
@@ -87,8 +130,10 @@ export function TicketDetail() {
       form.append("file", file);
       form.append("actor", operatorName());
       const res = await fetch(`/api/tickets/${id}/files`, { method: "POST", body: form });
-      if (!res.ok) throw new Error(((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? `Upload failed (${res.status})`);
+      const added = (await res.json().catch(() => null)) as (TicketFile & { error?: string }) | null;
+      if (!res.ok) throw new Error(added?.error ?? `Upload failed (${res.status})`);
       setTicket(await api<FullTicket>(`/api/tickets/${id}`));
+      if (added?.id && added.status !== "done") await processFile(added.id);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -256,18 +301,14 @@ export function TicketDetail() {
           </span>
         </div>
         {tab === "doc" ? (
-          <DocumentViewer pages={ticket.pages} fileUrl={ticket.fileUrl}>
-            {ticket.attachments.map((f) => (
-              <AttachmentView key={f.id} f={f} url={`/api/tickets/${id}/files/${f.id}`} />
-            ))}
-          </DocumentViewer>
+          <DocumentViewer pages={docPages} fileUrl={ticket.fileUrl} />
         ) : (
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="border-b border-slate-100 p-2">
               <input className="field" placeholder="Find in text…" value={find} onChange={(e) => setFind(e.target.value)} />
             </div>
             <pre className="flex-1 overflow-auto whitespace-pre-wrap p-4 text-xs leading-relaxed text-slate-700">
-              <Highlighted text={ticket.ocrText ?? ""} term={find} />
+              <Highlighted text={fullOcrText} term={find} />
             </pre>
           </div>
         )}
@@ -304,6 +345,11 @@ export function TicketDetail() {
                 {fmtBytes(f.fileSize)} · {fmtDateTime(f.addedAt)}
                 {f.addedBy ? ` · ${f.addedBy}` : ""}
               </span>
+              {f.status === "processing" && (
+                <span className="inline-flex items-center gap-1 text-xs text-amber-700">
+                  <Spinner /> reading text{f.progress?.total ? ` (${f.progress.done}/${f.progress.total})` : "…"}
+                </span>
+              )}
               <button className="ml-auto text-xs text-slate-400 hover:text-red-600" onClick={() => removeAttachment(f)} aria-label={`Remove ${f.fileName}`}>
                 Remove
               </button>
@@ -342,35 +388,6 @@ export function TicketDetail() {
           {saving && <Spinner />} {saved ? "Saved" : "Save changes"}
         </button>
       </div>
-    </div>
-  );
-}
-
-/** An attached document appended under the scanned pages in the preview. */
-function AttachmentView({ f, url }: { f: TicketFile; url: string }) {
-  return (
-    <div>
-      <div className="mb-1 flex items-center gap-2 text-xs text-slate-600">
-        <span className="font-medium text-slate-800">{f.fileName}</span>
-        <span className="rounded bg-slate-100 px-1.5 py-0.5">attached document</span>
-        <a href={url} target="_blank" rel="noreferrer" className="ml-auto font-medium text-brand-600 hover:underline">
-          Open ↗
-        </a>
-      </div>
-      {f.mimeType === "application/pdf" ? (
-        <object data={url} type="application/pdf" className="h-[75vh] w-full bg-white shadow-md">
-          <a href={url} className="block bg-white p-4 text-sm text-brand-600 shadow-md">
-            Open {f.fileName} ↗
-          </a>
-        </object>
-      ) : f.mimeType.startsWith("image/") ? (
-        /* eslint-disable-next-line @next/next/no-img-element -- authenticated API image */
-        <img src={url} alt={f.fileName} className="block w-full bg-white shadow-md" />
-      ) : (
-        <a href={url} target="_blank" rel="noreferrer" className="block bg-white p-4 text-sm text-brand-600 shadow-md">
-          Download {f.fileName} ({fmtBytes(f.fileSize)}) ↗
-        </a>
-      )}
     </div>
   );
 }

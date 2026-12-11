@@ -50,3 +50,5 @@ export async function delBlob(key: string): Promise<void> {
 
 export const pageKey = (scanId: number, page: number) => `pages/${scanId}/${page}.jpg`;
 export const pageOcrKey = (scanId: number, page: number) => `pages/${scanId}/${page}.ocr.png`;
+export const ticketFilePageKey = (fileId: number, page: number) => `pages/tf-${fileId}/${page}.jpg`;
+export const ticketFilePageOcrKey = (fileId: number, page: number) => `pages/tf-${fileId}/${page}.ocr.png`;

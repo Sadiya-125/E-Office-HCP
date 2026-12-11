@@ -1,8 +1,9 @@
 import "server-only";
 import { ACCEPTED_TYPES, LOW_CONFIDENCE, MAX_UPLOAD_BYTES } from "./config";
 import { db, nextCounter, tx, type Db, type SqlValue } from "./db";
+import { ocrPageImage, prepareDocument, type OcrLine } from "./ocr";
 import { UserError, getScanRow, rowToScan, sniffMime } from "./scans";
-import { delBlob, getBlob, putBlob } from "./store";
+import { delBlob, getBlob, putBlob, ticketFilePageKey, ticketFilePageOcrKey } from "./store";
 import type {
   ExtraParam,
   FieldKey,
@@ -113,6 +114,11 @@ async function reindex(conn: Db, id: number) {
   ))!;
   await conn.run("DELETE FROM tickets_fts WHERE rowid = ?", id);
   const extras = (JSON.parse(r.extras_json) as ExtraParam[]).map((e) => `${e.label} ${e.value}`).join(" ");
+  // attached documents are part of the ticket's searchable text too
+  const attachmentTexts = (
+    await conn.all<{ ocr_text: string }>("SELECT ocr_text FROM ticket_files WHERE ticket_id = ? AND status = 'done' ORDER BY id", id)
+  ).map((a) => a.ocr_text);
+  const ocrText = [r.ocr_text, ...attachmentTexts].filter(Boolean).join("\n\n");
   await conn.run(
     `INSERT INTO tickets_fts (rowid, ticket_no, requisition_no, subject, requested_by, addressed_to, department,
        reference_no, contact, description, tags, notes, extras, ocr_text)
@@ -130,7 +136,7 @@ async function reindex(conn: Db, id: number) {
     (JSON.parse(r.tags_json) as string[]).join(" "),
     r.notes,
     extras,
-    r.ocr_text ?? "",
+    ocrText,
   );
 }
 
@@ -255,12 +261,8 @@ export async function getTicket(id: number): Promise<(Ticket & { events: TicketE
     "SELECT id, at, actor, action, detail FROM ticket_events WHERE ticket_id = ? ORDER BY at DESC, id DESC",
     id,
   );
-  const attachments = await conn.all<TicketFile>(
-    `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize,
-       added_at AS addedAt, added_by AS addedBy
-     FROM ticket_files WHERE ticket_id = ? ORDER BY id`,
-    id,
-  );
+  const fileRows = await conn.all<TicketFileRow>(`SELECT ${TICKET_FILE_COLS} FROM ticket_files WHERE ticket_id = ? ORDER BY id`, id);
+  const attachments = await Promise.all(fileRows.map((f) => rowToTicketFile(conn, f)));
   return { ...rowToTicket(r, true), events, attachments };
 }
 
@@ -466,6 +468,90 @@ export async function updateTicket(id: number, patch: Record<string, unknown>, a
 
 // ------------------------------------------------------------------ attachments
 
+type TicketFileRow = {
+  id: number;
+  ticket_id: number;
+  key: string;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  added_at: string;
+  added_by: string;
+  status: "processing" | "done";
+  pages_json: string;
+  ocr_text: string;
+  ocr_confidence: number;
+};
+
+type TicketFilePageRow = {
+  file_id: number;
+  page: number;
+  method: "text-layer" | "tesseract";
+  status: "waiting" | "done";
+  width: number;
+  height: number;
+  confidence: number;
+  lines_json: string;
+  display_key: string;
+  ocr_key: string;
+};
+
+const TICKET_FILE_COLS =
+  "id, ticket_id, key, file_name, mime_type, file_size, added_at, added_by, status, pages_json, ocr_text, ocr_confidence";
+
+async function rowToTicketFile(conn: Db, r: TicketFileRow): Promise<TicketFile> {
+  let progress: { done: number; total: number } | null = null;
+  if (r.status === "processing") {
+    const c = await conn.get<{ total: number; done: number }>(
+      "SELECT COUNT(*) AS total, COALESCE(SUM(status = 'done'), 0) AS done FROM ticket_file_pages WHERE file_id = ?",
+      r.id,
+    );
+    progress = { done: c?.done ?? 0, total: c?.total ?? 0 };
+  }
+  return {
+    id: r.id,
+    fileName: r.file_name,
+    mimeType: r.mime_type,
+    fileSize: r.file_size,
+    addedAt: r.added_at,
+    addedBy: r.added_by,
+    status: r.status,
+    progress,
+    ocrText: r.ocr_text,
+    pages: JSON.parse(r.pages_json) as ScanPage[],
+  };
+}
+
+const attachmentPageUrl = (ticketId: number, fileId: number, page: number) => `/api/tickets/${ticketId}/files/${fileId}/pages/${page}`;
+
+/** Store prepared pages of an attachment: display JPEGs, OCR PNGs, per-page rows. */
+async function storeTicketFilePages(conn: Db, ticketId: number, fileId: number, fileName: string, prepared: Awaited<ReturnType<typeof prepareDocument>>) {
+  const pages: ScanPage[] = [];
+  for (const p of prepared) {
+    const displayKey = ticketFilePageKey(fileId, p.page);
+    const ocrKey = p.ocrImage ? ticketFilePageOcrKey(fileId, p.page) : "";
+    await putBlob(displayKey, p.displayImage, "image/jpeg");
+    if (p.ocrImage) await putBlob(ocrKey, p.ocrImage, "image/png");
+    const done = p.method === "text-layer"; // digital-PDF text was read during rendering
+    await conn.run(
+      `INSERT INTO ticket_file_pages (file_id, page, method, status, width, height, confidence, lines_json, display_key, ocr_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      fileId,
+      p.page,
+      p.method,
+      done ? "done" : "waiting",
+      p.width,
+      p.height,
+      p.confidence,
+      JSON.stringify(p.lines),
+      displayKey,
+      ocrKey,
+    );
+    pages.push({ page: p.page, width: p.width, height: p.height, method: p.method, confidence: p.confidence, imageUrl: attachmentPageUrl(ticketId, fileId, p.page), source: fileName });
+  }
+  await conn.run("UPDATE ticket_files SET pages_json = ? WHERE id = ?", JSON.stringify(pages), fileId);
+}
+
 /** Extra documents attached to a ticket after creation (corrected scan, sanction letter, …). */
 export async function addTicketFile(
   ticketId: number,
@@ -480,10 +566,14 @@ export async function addTicketFile(
   const mime = sniffMime(buffer);
   if (!mime || !ACCEPTED_TYPES[mime]) throw new UserError("Unsupported file. Use PDF, JPG, PNG, TIFF, WEBP or BMP.", 415);
 
+  // render + clean every page before storing anything, so an unreadable file leaves no row
+  const prepared = await prepareDocument(buffer, mime);
+  if (!prepared.length) throw new UserError("No readable pages in this document.", 415);
+
   const key = `tickets/${ticketId}/${Date.now()}-${fileName.replace(/[^\w.()-]+/g, "_").slice(-60)}`;
   await putBlob(key, buffer, mime);
   const { lastId } = await conn.run(
-    "INSERT INTO ticket_files (ticket_id, key, file_name, mime_type, file_size, added_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO ticket_files (ticket_id, key, file_name, mime_type, file_size, added_at, added_by, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'processing')",
     ticketId,
     key,
     fileName.slice(0, 200),
@@ -492,32 +582,109 @@ export async function addTicketFile(
     new Date().toISOString(),
     str(opts.actor, 100),
   );
-  await logEvent(conn, ticketId, str(opts.actor, 100) || "Staff", "file-added", `Attached ${fileName}`);
-  return (await conn.get<TicketFile>(
-    "SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, added_at AS addedAt, added_by AS addedBy FROM ticket_files WHERE id = ?",
-    lastId,
-  ))!;
+  await storeTicketFilePages(conn, ticketId, lastId, fileName, prepared);
+
+  const waiting = await conn.get<{ n: number }>("SELECT COUNT(*) AS n FROM ticket_file_pages WHERE file_id = ? AND status = 'waiting'", lastId);
+  if (!waiting?.n) await finalizeTicketFile(conn, ticketId, lastId); // purely digital documents finish here
+
+  await logEvent(conn, ticketId, str(opts.actor, 100) || "Staff", "file-added", `Attached ${fileName} (${prepared.length} page${prepared.length === 1 ? "" : "s"})`);
+  return rowToTicketFile(conn, (await conn.get<TicketFileRow>(`SELECT ${TICKET_FILE_COLS} FROM ticket_files WHERE id = ?`, lastId))!);
+}
+
+/**
+ * OCR pending pages of an attachment until `budgetMs` elapses. Repeat until the file's
+ * status is "done" — same chunked pattern as processScan for function-time-limited hosts.
+ */
+export async function processTicketFile(ticketId: number, fileId: number, budgetMs = 25_000) {
+  const conn = await db();
+  const file = await conn.get<TicketFileRow>(`SELECT ${TICKET_FILE_COLS} FROM ticket_files WHERE ticket_id = ? AND id = ?`, ticketId, fileId);
+  if (!file) throw new UserError("File not found", 404);
+
+  if (file.status === "processing") {
+    // attachments saved before per-page OCR have no page rows — prepare them on first pass
+    const hasPages = await conn.get<{ n: number }>("SELECT COUNT(*) AS n FROM ticket_file_pages WHERE file_id = ?", fileId);
+    if (!hasPages?.n) {
+      const buf = await getBlob(file.key);
+      const prepared = buf && (await prepareDocument(buf, file.mime_type).catch(() => []));
+      if (prepared?.length) await storeTicketFilePages(conn, ticketId, fileId, file.file_name, prepared);
+      else await conn.run("UPDATE ticket_files SET status = 'done' WHERE id = ?", fileId); // unreadable original: stop retrying
+    }
+
+    const t0 = Date.now();
+    for (;;) {
+      const page = await conn.get<TicketFilePageRow>(
+        "SELECT * FROM ticket_file_pages WHERE file_id = ? AND status = 'waiting' ORDER BY page LIMIT 1",
+        fileId,
+      );
+      if (!page) break;
+      const png = page.ocr_key ? await getBlob(page.ocr_key) : null;
+      const { lines, confidence } = png ? await ocrPageImage(png, page.page) : { lines: [], confidence: 0 };
+      await conn.run(
+        "UPDATE ticket_file_pages SET status = 'done', lines_json = ?, confidence = ? WHERE file_id = ? AND page = ?",
+        JSON.stringify(lines),
+        confidence,
+        fileId,
+        page.page,
+      );
+      if (Date.now() - t0 > budgetMs) break;
+    }
+
+    const c = (await conn.get<{ total: number; done: number }>(
+      "SELECT COUNT(*) AS total, COALESCE(SUM(status = 'done'), 0) AS done FROM ticket_file_pages WHERE file_id = ?",
+      fileId,
+    ))!;
+    if (c.done >= c.total) await finalizeTicketFile(conn, ticketId, fileId);
+  }
+
+  return { file: await rowToTicketFile(conn, (await conn.get<TicketFileRow>(`SELECT ${TICKET_FILE_COLS} FROM ticket_files WHERE id = ?`, fileId))!) };
+}
+
+/** Every page read: total up confidence, store the text and make it searchable on the ticket. */
+async function finalizeTicketFile(conn: Db, ticketId: number, fileId: number) {
+  const rows = await conn.all<TicketFilePageRow>("SELECT * FROM ticket_file_pages WHERE file_id = ? ORDER BY page", fileId);
+  const pagesLines = rows.map((r) => JSON.parse(r.lines_json) as OcrLine[]);
+  const text = pagesLines.map((pl) => pl.map((l) => l.text).join("\n")).join("\n\n");
+  const allWords = pagesLines.flat().flatMap((l) => l.words);
+  const confidence = allWords.length ? Math.round(allWords.reduce((s, w) => s + w.confidence, 0) / allWords.length) : 0;
+  await conn.run("UPDATE ticket_files SET status = 'done', ocr_text = ?, ocr_confidence = ? WHERE id = ?", text, confidence, fileId);
+  for (const r of rows) if (r.ocr_key) await delBlob(r.ocr_key);
+  await reindex(conn, ticketId);
 }
 
 export async function getTicketFile(ticketId: number, fileId: number) {
-  return (await db()).get<{ id: number; key: string; file_name: string; mime_type: string }>(
-    "SELECT id, key, file_name, mime_type FROM ticket_files WHERE ticket_id = ? AND id = ?",
-    ticketId,
-    fileId,
-  );
+  return (await db()).get<TicketFileRow>(`SELECT ${TICKET_FILE_COLS} FROM ticket_files WHERE ticket_id = ? AND id = ?`, ticketId, fileId);
 }
 
 export async function readTicketFile(key: string) {
   return getBlob(key);
 }
 
+/** Rendered page image of an attached document. */
+export async function ticketFilePageImage(ticketId: number, fileId: number, page: number) {
+  const row = await (await db()).get<{ display_key: string }>(
+    `SELECT p.display_key FROM ticket_file_pages p JOIN ticket_files f ON f.id = p.file_id
+     WHERE p.file_id = ? AND p.page = ? AND f.ticket_id = ?`,
+    fileId,
+    page,
+    ticketId,
+  );
+  return row ? getBlob(row.display_key) : null;
+}
+
 export async function removeTicketFile(ticketId: number, fileId: number, actor?: string) {
   const conn = await db();
   const row = await getTicketFile(ticketId, fileId);
   if (!row) throw new UserError("File not found", 404);
+  const pages = await conn.all<{ display_key: string; ocr_key: string }>("SELECT display_key, ocr_key FROM ticket_file_pages WHERE file_id = ?", fileId);
+  await conn.run("DELETE FROM ticket_file_pages WHERE file_id = ?", fileId);
   await conn.run("DELETE FROM ticket_files WHERE id = ?", fileId);
   await delBlob(row.key);
+  for (const p of pages) {
+    await delBlob(p.display_key);
+    if (p.ocr_key) await delBlob(p.ocr_key);
+  }
   await logEvent(conn, ticketId, str(actor, 100) || "Staff", "file-removed", `Removed ${row.file_name}`);
+  await reindex(conn, ticketId);
 }
 
 // ------------------------------------------------------------------ stats

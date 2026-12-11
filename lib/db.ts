@@ -105,9 +105,29 @@ CREATE TABLE IF NOT EXISTS ticket_files (
   mime_type  TEXT NOT NULL,
   file_size  INTEGER NOT NULL,
   added_at   TEXT NOT NULL,
-  added_by   TEXT NOT NULL DEFAULT ''
+  added_by   TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL DEFAULT 'processing',     -- processing | done
+  pages_json TEXT NOT NULL DEFAULT '[]',
+  ocr_text   TEXT NOT NULL DEFAULT '',
+  ocr_confidence REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ticket_files_ticket ON ticket_files(ticket_id);
+
+-- Per-page OCR state for attached documents (mirrors scan_pages): attachments are
+-- read a few pages per request so long PDFs stay inside function-time limits.
+CREATE TABLE IF NOT EXISTS ticket_file_pages (
+  file_id     INTEGER NOT NULL REFERENCES ticket_files(id),
+  page        INTEGER NOT NULL,
+  method      TEXT NOT NULL,                        -- tesseract | text-layer
+  status      TEXT NOT NULL DEFAULT 'waiting',      -- waiting | done
+  width       INTEGER NOT NULL DEFAULT 0,
+  height      INTEGER NOT NULL DEFAULT 0,
+  confidence  REAL NOT NULL DEFAULT 0,
+  lines_json  TEXT NOT NULL DEFAULT '[]',
+  display_key TEXT NOT NULL DEFAULT '',
+  ocr_key     TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (file_id, page)
+);
 
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 
@@ -193,8 +213,24 @@ async function remoteDb(): Promise<Db> {
 export async function db(): Promise<Db> {
   if (!globalThis.__reqDb) {
     globalThis.__reqDb = REMOTE_DB ? await remoteDb() : await localDb();
+    await migrate(globalThis.__reqDb);
   }
   return globalThis.__reqDb;
+}
+
+/**
+ * Columns added after the first deployments — CREATE TABLE IF NOT EXISTS leaves
+ * existing tables untouched, so older databases get them via ALTER TABLE here.
+ */
+async function migrate(conn: Db) {
+  const cols = new Set((await conn.all<{ name: string }>("PRAGMA table_info(ticket_files)")).map((c) => c.name));
+  const adds: [string, string][] = [
+    ["status", "TEXT NOT NULL DEFAULT 'processing'"],
+    ["pages_json", "TEXT NOT NULL DEFAULT '[]'"],
+    ["ocr_text", "TEXT NOT NULL DEFAULT ''"],
+    ["ocr_confidence", "REAL NOT NULL DEFAULT 0"],
+  ];
+  for (const [col, def] of adds) if (!cols.has(col)) await conn.run(`ALTER TABLE ticket_files ADD COLUMN ${col} ${def}`);
 }
 
 /**
