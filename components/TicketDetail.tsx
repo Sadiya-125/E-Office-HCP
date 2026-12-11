@@ -46,6 +46,28 @@ export function TicketDetail() {
   const attachRef = useRef<HTMLInputElement>(null);
   const processingRef = useRef(new Set<number>());
 
+  /** Keep OCR'ing an attached document until it reports done (a few pages per call). */
+  const processFile = useCallback(
+    async (fileId: number) => {
+      if (processingRef.current.has(fileId)) return;
+      processingRef.current.add(fileId);
+      try {
+        for (;;) {
+          const res = await fetch(`/api/tickets/${id}/files/${fileId}/process`, { method: "POST" });
+          const j = (await res.json().catch(() => null)) as { file?: TicketFile; error?: string } | null;
+          if (!res.ok) throw new Error(j?.error ?? `Processing failed (${res.status})`);
+          if (j?.file) setTicket((prev) => (prev ? { ...prev, attachments: prev.attachments.map((a) => (a.id === fileId ? j.file! : a)) } : prev));
+          if (!j?.file || j.file.status === "done") break;
+        }
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        processingRef.current.delete(fileId);
+      }
+    },
+    [id],
+  );
+
   useEffect(() => {
     api<FullTicket>(`/api/tickets/${id}`)
       .then((t) => {
@@ -98,28 +120,6 @@ export function TicketDetail() {
       setSaving(false);
     }
   }
-
-  /** Keep OCR'ing an attached document until it reports done (a few pages per call). */
-  const processFile = useCallback(
-    async (fileId: number) => {
-      if (processingRef.current.has(fileId)) return;
-      processingRef.current.add(fileId);
-      try {
-        for (;;) {
-          const res = await fetch(`/api/tickets/${id}/files/${fileId}/process`, { method: "POST" });
-          const j = (await res.json().catch(() => null)) as { file?: TicketFile; error?: string } | null;
-          if (!res.ok) throw new Error(j?.error ?? `Processing failed (${res.status})`);
-          if (j?.file) setTicket((prev) => (prev ? { ...prev, attachments: prev.attachments.map((a) => (a.id === fileId ? j.file! : a)) } : prev));
-          if (!j?.file || j.file.status === "done") break;
-        }
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        processingRef.current.delete(fileId);
-      }
-    },
-    [id],
-  );
 
   async function attach(file: File | null) {
     if (!file) return;
