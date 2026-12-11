@@ -400,7 +400,7 @@ function ReviewPanel({
   const [values, setValues] = useState(
     () => Object.fromEntries(FIELD_DEFS.map((f) => [f.key, scan.fields[f.key]?.value ?? ""])) as Record<FieldKey, string>,
   );
-  const [extras, setExtras] = useState<ExtraParam[]>(scan.extras);
+  const [extras, setExtras] = useState<ExtraParam[]>([]);
   const [tags, setTags] = useState("");
   const [notes, setNotes] = useState("");
   const [status, setStatus] = useState("New");

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BBox, OcrWord, ScanPage } from "@/lib/types";
 
 type Props = {
@@ -9,11 +9,13 @@ type Props = {
   /** Box of the field the operator is looking at; the viewer jumps to its page and scrolls to it. */
   highlight?: BBox | null;
   lowWords?: OcrWord[];
+  /** Extra documents rendered below the scanned pages in the same scroll area (ticket attachments). */
+  children?: ReactNode;
 };
 
 const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
-export function DocumentViewer({ pages, fileUrl, highlight, lowWords = [] }: Props) {
+export function DocumentViewer({ pages, fileUrl, highlight, lowWords = [], children }: Props) {
   const [pageNo, setPageNo] = useState(1);
   const [zoom, setZoom] = useState(1);
   const [showLow, setShowLow] = useState(true);
@@ -111,6 +113,11 @@ export function DocumentViewer({ pages, fileUrl, highlight, lowWords = [] }: Pro
             />
           )}
         </div>
+        {children != null && (
+          <div className="mx-auto mt-4 space-y-4" style={{ width: `${zoom * 100}%` }}>
+            {children}
+          </div>
+        )}
       </div>
     </div>
   );

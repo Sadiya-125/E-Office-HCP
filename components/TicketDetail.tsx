@@ -256,7 +256,11 @@ export function TicketDetail() {
           </span>
         </div>
         {tab === "doc" ? (
-          <DocumentViewer pages={ticket.pages} fileUrl={ticket.fileUrl} />
+          <DocumentViewer pages={ticket.pages} fileUrl={ticket.fileUrl}>
+            {ticket.attachments.map((f) => (
+              <AttachmentView key={f.id} f={f} url={`/api/tickets/${id}/files/${f.id}`} />
+            ))}
+          </DocumentViewer>
         ) : (
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="border-b border-slate-100 p-2">
@@ -338,6 +342,35 @@ export function TicketDetail() {
           {saving && <Spinner />} {saved ? "Saved" : "Save changes"}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** An attached document appended under the scanned pages in the preview. */
+function AttachmentView({ f, url }: { f: TicketFile; url: string }) {
+  return (
+    <div>
+      <div className="mb-1 flex items-center gap-2 text-xs text-slate-600">
+        <span className="font-medium text-slate-800">{f.fileName}</span>
+        <span className="rounded bg-slate-100 px-1.5 py-0.5">attached document</span>
+        <a href={url} target="_blank" rel="noreferrer" className="ml-auto font-medium text-brand-600 hover:underline">
+          Open ↗
+        </a>
+      </div>
+      {f.mimeType === "application/pdf" ? (
+        <object data={url} type="application/pdf" className="h-[75vh] w-full bg-white shadow-md">
+          <a href={url} className="block bg-white p-4 text-sm text-brand-600 shadow-md">
+            Open {f.fileName} ↗
+          </a>
+        </object>
+      ) : f.mimeType.startsWith("image/") ? (
+        /* eslint-disable-next-line @next/next/no-img-element -- authenticated API image */
+        <img src={url} alt={f.fileName} className="block w-full bg-white shadow-md" />
+      ) : (
+        <a href={url} target="_blank" rel="noreferrer" className="block bg-white p-4 text-sm text-brand-600 shadow-md">
+          Download {f.fileName} ({fmtBytes(f.fileSize)}) ↗
+        </a>
+      )}
     </div>
   );
 }

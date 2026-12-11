@@ -185,7 +185,7 @@ export async function createTicketFromScan(input: CreateTicketInput): Promise<Ti
   const now = new Date().toISOString();
   const actor = str(input.createdBy, 100) || "Staff";
   const tags = (input.tags ?? []).map((t) => str(t, 40)).filter(Boolean).slice(0, 20);
-  const extras = (input.extras ?? scan.extras)
+  const extras = (input.extras ?? [])
     .map((e) => ({ label: str(e.label, 80), value: str(e.value, 300), confidence: e.confidence ?? null }))
     .filter((e) => e.label && e.value)
     .slice(0, 60);
