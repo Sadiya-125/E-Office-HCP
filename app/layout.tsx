@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { MainNav, MainNavLinks } from "@/components/MainNav";
+import { StorageNotice } from "@/components/StorageNotice";
 // Inter, self-hosted from npm (no Google Fonts request at build or run time)
 import "@fontsource-variable/inter";
 import "./globals.css";
@@ -33,6 +34,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             </Suspense>
           </div>
         </header>
+        <StorageNotice />
         <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-3 py-4 sm:px-5 sm:py-5">{children}</main>
       </body>
     </html>

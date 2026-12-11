@@ -3,14 +3,28 @@ import fs from "node:fs";
 
 const root = process.cwd();
 
-export const DATA_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.DATA_DIR ?? "data");
+/**
+ * Serverless hosts (Vercel, AWS Lambda) have a read-only code folder; only /tmp is writable,
+ * and /tmp is wiped whenever the instance is recycled. There we fall back to /tmp and report
+ * the storage as temporary so the UI can warn that tickets will not persist.
+ */
+const SERVERLESS = !!(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const defaultDir = (local: string, tmp: string) => (SERVERLESS ? path.join("/tmp", tmp) : local);
+
+/** True when data lives in a temporary folder that will be lost (no DATA_DIR on a serverless host). */
+export const EPHEMERAL_STORAGE = SERVERLESS && !process.env.DATA_DIR;
+export const HOSTING = process.env.VERCEL ? "vercel" : SERVERLESS ? "serverless" : "server";
+
+export const DATA_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.DATA_DIR ?? defaultDir("data", "requisition-data"));
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 export const PAGE_DIR = path.join(DATA_DIR, "pages");
 /** Hot folder: point the scanner software's "scan to folder" at this directory. */
-export const INBOX_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.SCANNER_INBOX_DIR ?? path.join("data", "inbox"));
+export const INBOX_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.SCANNER_INBOX_DIR ?? path.join(DATA_DIR, "inbox"));
 export const DB_PATH = path.join(DATA_DIR, "requisitions.db");
 /** Tesseract language data is downloaded here once, then OCR runs fully offline. */
-export const OCR_CACHE_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.OCR_CACHE_DIR ?? ".ocr-cache");
+export const OCR_CACHE_DIR = path.resolve(/*turbopackIgnore: true*/ root, process.env.OCR_CACHE_DIR ?? defaultDir(".ocr-cache", "ocr-cache"));
+/** Largest request body the host accepts (Vercel functions reject bodies over 4.5 MB). */
+export const MAX_REQUEST_BYTES = process.env.VERCEL ? 4.5 * 1024 * 1024 : 40 * 1024 * 1024;
 /** Tesseract languages, e.g. "eng", "eng+hin", "eng+tel+urd". */
 export const OCR_LANGS = process.env.OCR_LANGS ?? "eng";
 /** Fields whose OCR confidence is below this are flagged for review. */

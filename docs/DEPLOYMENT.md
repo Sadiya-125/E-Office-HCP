@@ -9,14 +9,19 @@
 | **About 1 GB RAM, 1 vCPU** | Enough for one operator scanning steadily. |
 | **Login protection** | Requisitions are internal documents. Set `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` on every deployment that can be reached from a network (see `proxy.ts`). |
 
-### Why not Vercel (as-is)
+### Vercel: works as a demo, not for real records
 
 Vercel runs Next.js as serverless functions:
 - the file system is read-only apart from a temporary `/tmp` that is wiped;
 - each request may run on a fresh instance;
 - function time is capped.
 
-That means the SQLite database and the uploaded originals would be lost, and OCR would restart cold on most requests. **The app will build and open on Vercel, but tickets will disappear.** To move it to Vercel you would need to:
+On Vercel the app detects the platform and keeps its data in `/tmp`. It runs, and you can scan, review and search, but **tickets and scans are lost whenever Vercel recycles the instance** (typically within hours), and separate instances don't share data. A yellow "Demo mode – temporary storage" banner says so in the app. Two more Vercel limits:
+
+- Each upload request must be under **4.5 MB**. The app sends one file per request and explains when a file is too big; scan at 200–300 dpi in greyscale to stay under the limit.
+- The scanner hot folder does not apply, because there is no shared folder on Vercel.
+
+For permanent records on Vercel you would need to:
 
 1. Replace SQLite with hosted PostgreSQL (Vercel Postgres / Neon) using `tsvector` full-text search.
 2. Store originals and page images in Vercel Blob or S3.

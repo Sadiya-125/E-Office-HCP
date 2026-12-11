@@ -45,6 +45,7 @@ export function ScanWorkspace() {
   const [created, setCreated] = useState<Ticket | null>(null);
   const [operator, setOperator] = useOperator();
   const [dragOver, setDragOver] = useState(false);
+  const [maxUpload, setMaxUpload] = useState(40 * 1024 * 1024);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
@@ -61,6 +62,10 @@ export function ScanWorkspace() {
         setSelectedId(list[0]?.id ?? null);
       })
       .catch((e: Error) => setErrors([e.message]));
+    // the host's request-size limit (4.5 MB on Vercel) decides which files can be sent
+    api<{ storage?: { maxUploadBytes: number } }>("/api/health")
+      .then((h) => h.storage && setMaxUpload(h.storage.maxUploadBytes))
+      .catch(() => {});
   }, []);
 
   const importInbox = useCallback(async () => {
@@ -101,19 +106,46 @@ export function ScanWorkspace() {
   async function upload(files: FileList | File[] | null) {
     const list = Array.from(files ?? []);
     if (!list.length) return;
-    setBusy(`Reading text from ${list.length} document${list.length > 1 ? "s" : ""}…`);
     setErrors([]);
     setCreated(null);
-    const form = new FormData();
-    list.forEach((f) => form.append("file", f));
+    const problems: string[] = [];
+    let firstId: number | undefined;
+    // one request per file: keeps each request under the host's size limit and shows progress
     try {
-      const res = await fetch("/api/scans", { method: "POST", body: form });
-      const body = (await res.json()) as UploadResult | { error: string };
-      if ("error" in body) throw new Error(body.error);
-      setErrors(body.errors.map((e) => `${e.fileName}: ${e.error}`));
-      await refresh(body.scans[0]?.id);
+      for (const [i, file] of list.entries()) {
+        if (file.size > maxUpload) {
+          problems.push(
+            `${file.name}: ${fmtBytes(file.size)} is larger than this server accepts (${fmtBytes(maxUpload)}). Scan at a lower resolution or in greyscale.`,
+          );
+          continue;
+        }
+        setBusy(`Reading text from ${list.length > 1 ? `document ${i + 1} of ${list.length}: ` : ""}${file.name}…`);
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch("/api/scans", { method: "POST", body: form });
+        let body: UploadResult | { error: string } | null = null;
+        try {
+          body = await res.json();
+        } catch {
+          // hosts answer some failures with plain text (e.g. 413 Request Entity Too Large)
+        }
+        if (!body) {
+          problems.push(
+            res.status === 413
+              ? `${file.name}: the file is too large for this server.`
+              : `${file.name}: upload failed (HTTP ${res.status}).`,
+          );
+        } else if ("error" in body) {
+          problems.push(`${file.name}: ${body.error}`);
+        } else {
+          problems.push(...body.errors.map((e) => `${e.fileName}: ${e.error}`));
+          firstId ??= body.scans[0]?.id;
+        }
+      }
+      setErrors(problems);
+      await refresh(firstId);
     } catch (e) {
-      setErrors([(e as Error).message]);
+      setErrors([...problems, (e as Error).message]);
     } finally {
       setBusy(null);
       if (fileRef.current) fileRef.current.value = "";
@@ -143,7 +175,7 @@ export function ScanWorkspace() {
           }}
         >
           <div className="text-sm font-medium text-slate-800">Drop scanned requisitions here</div>
-          <div className="mt-0.5 text-xs text-slate-500">PDF, JPG, PNG, TIFF · up to 40 MB · several at once</div>
+          <div className="mt-0.5 text-xs text-slate-500">PDF, JPG, PNG, TIFF · up to {fmtBytes(maxUpload)} each · several at once</div>
           <div className="mt-3 flex justify-center gap-2">
             <button className="btn-primary" disabled={!!busy} onClick={() => fileRef.current?.click()}>
               Choose files
