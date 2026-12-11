@@ -9,7 +9,7 @@ import "./globals.css";
 export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
 export const metadata: Metadata = {
-  title: "Requisition Desk · Commission Seat",
+  title: "Requisition Desk",
   description: "Scan requisitions, extract their details with OCR and track them as searchable tickets.",
 };
 
@@ -25,7 +25,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               </span>
               <div className="hidden leading-tight min-[420px]:block">
                 <div className="text-sm font-semibold text-slate-900">Requisition Desk</div>
-                <div className="text-[11px] text-slate-500">Commission Seat</div>
+                <div className="text-[11px] text-slate-500">E-Office</div>
               </div>
             </div>
             {/* the active-link highlight needs the URL, which is only known at request time */}

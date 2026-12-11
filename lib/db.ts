@@ -95,6 +95,20 @@ CREATE TABLE IF NOT EXISTS ticket_events (
 );
 CREATE INDEX IF NOT EXISTS events_ticket ON ticket_events(ticket_id, at);
 
+-- Extra documents attached to a ticket after it was created (a corrected scan,
+-- a sanction letter, a second page that arrived separately).
+CREATE TABLE IF NOT EXISTS ticket_files (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id  INTEGER NOT NULL REFERENCES tickets(id),
+  key        TEXT NOT NULL,                          -- blob store key
+  file_name  TEXT NOT NULL,
+  mime_type  TEXT NOT NULL,
+  file_size  INTEGER NOT NULL,
+  added_at   TEXT NOT NULL,
+  added_by   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ticket_files_ticket ON ticket_files(ticket_id);
+
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 
 -- Full-text index over every ticket field plus the complete OCR text. rowid = tickets.id

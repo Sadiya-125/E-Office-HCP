@@ -109,6 +109,16 @@ export type Ticket = {
   snippet?: string;
 };
 
+/** A document attached to a ticket after it was created (corrected scan, sanction letter…). */
+export type TicketFile = {
+  id: number;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  addedAt: string;
+  addedBy: string;
+};
+
 export type TicketEvent = {
   id: number;
   at: string;

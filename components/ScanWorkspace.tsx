@@ -340,7 +340,7 @@ export function ScanWorkspace() {
             <Link className="font-medium underline" href={`/tickets/${created.id}`}>
               Open ticket
             </Link>
-            <Link className="font-medium underline" href="/">
+            <Link className="font-medium underline" href="/tickets">
               View all tickets
             </Link>
           </div>

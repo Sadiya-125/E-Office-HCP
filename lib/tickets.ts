@@ -1,7 +1,8 @@
 import "server-only";
-import { LOW_CONFIDENCE } from "./config";
+import { ACCEPTED_TYPES, LOW_CONFIDENCE, MAX_UPLOAD_BYTES } from "./config";
 import { db, nextCounter, tx, type Db, type SqlValue } from "./db";
-import { UserError, getScanRow, rowToScan } from "./scans";
+import { UserError, getScanRow, rowToScan, sniffMime } from "./scans";
+import { delBlob, getBlob, putBlob } from "./store";
 import type {
   ExtraParam,
   FieldKey,
@@ -10,6 +11,7 @@ import type {
   Status,
   Ticket,
   TicketEvent,
+  TicketFile,
   TicketListResponse,
 } from "./types";
 import { FIELD_DEFS, STATUSES } from "./types";
@@ -181,7 +183,7 @@ export async function createTicketFromScan(input: CreateTicketInput): Promise<Ti
     !!input.flagForReview || !values.requisitionNo || !values.subject || !documentDate;
   const status = (STATUSES as readonly string[]).includes(input.status ?? "") ? input.status! : "New";
   const now = new Date().toISOString();
-  const actor = str(input.createdBy, 100) || "Commission Seat";
+  const actor = str(input.createdBy, 100) || "Staff";
   const tags = (input.tags ?? []).map((t) => str(t, 40)).filter(Boolean).slice(0, 20);
   const extras = (input.extras ?? scan.extras)
     .map((e) => ({ label: str(e.label, 80), value: str(e.value, 300), confidence: e.confidence ?? null }))
@@ -241,7 +243,7 @@ export async function createTicketFromScan(input: CreateTicketInput): Promise<Ti
 
 // ------------------------------------------------------------------ read
 
-export async function getTicket(id: number): Promise<(Ticket & { events: TicketEvent[] }) | null> {
+export async function getTicket(id: number): Promise<(Ticket & { events: TicketEvent[]; attachments: TicketFile[] }) | null> {
   const conn = await db();
   const r = await conn.get<TicketRow>(
     `SELECT t.*, s.file_name, s.pages_json, s.ocr_text FROM tickets t
@@ -253,7 +255,13 @@ export async function getTicket(id: number): Promise<(Ticket & { events: TicketE
     "SELECT id, at, actor, action, detail FROM ticket_events WHERE ticket_id = ? ORDER BY at DESC, id DESC",
     id,
   );
-  return { ...rowToTicket(r, true), events };
+  const attachments = await conn.all<TicketFile>(
+    `SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize,
+       added_at AS addedAt, added_by AS addedBy
+     FROM ticket_files WHERE ticket_id = ? ORDER BY id`,
+    id,
+  );
+  return { ...rowToTicket(r, true), events, attachments };
 }
 
 export type ListParams = {
@@ -390,13 +398,14 @@ export async function exportTickets(p: ListParams): Promise<Ticket[]> {
 
 // ------------------------------------------------------------------ update
 
-export async function updateTicket(id: number, patch: Record<string, unknown>, actor = "Commission Seat") {
+export async function updateTicket(id: number, patch: Record<string, unknown>, actor = "Staff") {
   const conn = await db();
   const current = await conn.get<TicketRow>("SELECT * FROM tickets WHERE id = ?", id);
   if (!current) throw new UserError("Ticket not found", 404);
   const sets: string[] = [];
   const args: SqlValue[] = [];
   const changes: string[] = [];
+  let statusChange: { from: string; to: string } | null = null;
 
   for (const [key, col] of Object.entries(COLUMNS) as [EditableKey, string][]) {
     if (!(key in patch)) continue;
@@ -407,6 +416,7 @@ export async function updateTicket(id: number, patch: Record<string, unknown>, a
     if ((before ?? "") === (value ?? "")) continue;
     sets.push(`${col} = ?`);
     args.push(value);
+    if (key === "status") statusChange = { from: before ?? "", to: value ?? "" };
     changes.push(`${key}: “${(before ?? "").toString().slice(0, 60)}” → “${(value ?? "").slice(0, 60)}”`);
   }
   if (Array.isArray(patch.tags)) {
@@ -432,14 +442,82 @@ export async function updateTicket(id: number, patch: Record<string, unknown>, a
     args.push(patch.needsReview ? 1 : 0);
     changes.push(patch.needsReview ? "flagged for review" : "marked as verified");
   }
+  // a status change is worth a line in the notes: append to whatever the notes will be
+  if (statusChange) {
+    const base = "notes" in patch ? str(patch.notes, 4000) : (current.notes ?? "");
+    const stamp = `Status changed: ${statusChange.from} → ${statusChange.to}`;
+    const notes = base ? `${base}\n${stamp}` : stamp;
+    const idx = sets.indexOf("notes = ?");
+    if (idx >= 0) args[idx] = notes;
+    else {
+      sets.push("notes = ?");
+      args.push(notes);
+    }
+  }
   if (!sets.length) return getTicket(id);
 
   await tx(async (txc) => {
     await txc.run(`UPDATE tickets SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`, ...args, new Date().toISOString(), id);
-    for (const c of changes) await logEvent(txc, id, str(actor, 100) || "Commission Seat", "updated", c);
+    for (const c of changes) await logEvent(txc, id, str(actor, 100) || "Staff", "updated", c);
     await reindex(txc, id);
   });
   return getTicket(id);
+}
+
+// ------------------------------------------------------------------ attachments
+
+/** Extra documents attached to a ticket after creation (corrected scan, sanction letter, …). */
+export async function addTicketFile(
+  ticketId: number,
+  opts: { buffer: Buffer; fileName: string; actor?: string },
+): Promise<TicketFile> {
+  const conn = await db();
+  const t = await conn.get<{ id: number }>("SELECT id FROM tickets WHERE id = ?", ticketId);
+  if (!t) throw new UserError("Ticket not found", 404);
+  const { buffer, fileName } = opts;
+  if (!buffer.length) throw new UserError("The file is empty.");
+  if (buffer.length > MAX_UPLOAD_BYTES) throw new UserError("The file is larger than 40 MB.", 413);
+  const mime = sniffMime(buffer);
+  if (!mime || !ACCEPTED_TYPES[mime]) throw new UserError("Unsupported file. Use PDF, JPG, PNG, TIFF, WEBP or BMP.", 415);
+
+  const key = `tickets/${ticketId}/${Date.now()}-${fileName.replace(/[^\w.()-]+/g, "_").slice(-60)}`;
+  await putBlob(key, buffer, mime);
+  const { lastId } = await conn.run(
+    "INSERT INTO ticket_files (ticket_id, key, file_name, mime_type, file_size, added_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ticketId,
+    key,
+    fileName.slice(0, 200),
+    mime,
+    buffer.length,
+    new Date().toISOString(),
+    str(opts.actor, 100),
+  );
+  await logEvent(conn, ticketId, str(opts.actor, 100) || "Staff", "file-added", `Attached ${fileName}`);
+  return (await conn.get<TicketFile>(
+    "SELECT id, file_name AS fileName, mime_type AS mimeType, file_size AS fileSize, added_at AS addedAt, added_by AS addedBy FROM ticket_files WHERE id = ?",
+    lastId,
+  ))!;
+}
+
+export async function getTicketFile(ticketId: number, fileId: number) {
+  return (await db()).get<{ id: number; key: string; file_name: string; mime_type: string }>(
+    "SELECT id, key, file_name, mime_type FROM ticket_files WHERE ticket_id = ? AND id = ?",
+    ticketId,
+    fileId,
+  );
+}
+
+export async function readTicketFile(key: string) {
+  return getBlob(key);
+}
+
+export async function removeTicketFile(ticketId: number, fileId: number, actor?: string) {
+  const conn = await db();
+  const row = await getTicketFile(ticketId, fileId);
+  if (!row) throw new UserError("File not found", 404);
+  await conn.run("DELETE FROM ticket_files WHERE id = ?", fileId);
+  await delBlob(row.key);
+  await logEvent(conn, ticketId, str(actor, 100) || "Staff", "file-removed", `Removed ${row.file_name}`);
 }
 
 // ------------------------------------------------------------------ stats

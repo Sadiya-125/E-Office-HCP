@@ -68,7 +68,7 @@ export function TicketDashboard() {
     }
     if (!("page" in patch)) next.delete("page");
     const s = next.toString();
-    router.replace(s ? `/?${s}` : "/", { scroll: false });
+    router.replace(s ? `/tickets?${s}` : "/tickets", { scroll: false });
   }
 
   // debounce typing into the URL
@@ -79,7 +79,7 @@ export function TicketDashboard() {
       if (q.trim()) next.set("q", q.trim());
       else next.delete("q");
       next.delete("page");
-      router.replace(`/?${next}`, { scroll: false });
+      router.replace(`/tickets?${next}`, { scroll: false });
     }, 300);
     return () => clearTimeout(t);
   }, [q, qs, params.q, router]);
@@ -164,27 +164,26 @@ export function TicketDashboard() {
         </Link>
       </div>
 
-      <div className="flex flex-col gap-4 xl:flex-row">
-        {/* ---------------------------------------------------------------- filters */}
-        <aside
-          className={`card h-fit w-full shrink-0 space-y-4 p-4 xl:block xl:w-64 ${filtersOpen ? "block" : "hidden"}`}
-          aria-label="Filters"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-800">Filters</h2>
-            <div className="flex items-center gap-3">
-              {(filterCount > 0 || params.q) && (
-                <button className="text-xs font-medium text-brand-600 hover:underline" onClick={() => router.replace("/")}>
-                  Clear all
+      {/* ---------------------------------------------------------------- filters drawer */}
+      {filtersOpen && (
+        <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Filters">
+          <div className="absolute inset-0 bg-slate-900/40" onClick={() => setFiltersOpen(false)} />
+          <aside className="absolute right-0 top-0 flex h-full w-80 max-w-[90vw] flex-col gap-4 overflow-y-auto bg-white p-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-800">Filters</h2>
+              <div className="flex items-center gap-3">
+                {(filterCount > 0 || params.q) && (
+                  <button className="text-xs font-medium text-brand-600 hover:underline" onClick={() => router.replace("/tickets")}>
+                    Clear all
+                  </button>
+                )}
+                <button className="text-xs font-medium text-slate-500 hover:text-slate-800" onClick={() => setFiltersOpen(false)}>
+                  Close
                 </button>
-              )}
-              <button className="text-xs font-medium text-slate-500 hover:text-slate-800 xl:hidden" onClick={() => setFiltersOpen(false)}>
-                Close
-              </button>
+              </div>
             </div>
-          </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+            <div className="grid gap-4">
             <FacetGroup
               title="Status"
               options={[...STATUSES]}
@@ -241,11 +240,13 @@ export function TicketDashboard() {
               onChange={(from, to) => update({ scanFrom: from, scanTo: to })}
               quick
             />
-          </div>
-        </aside>
+            </div>
+          </aside>
+        </div>
+      )}
 
-        {/* ---------------------------------------------------------------- results */}
-        <section className="min-w-0 flex-1 space-y-3">
+      {/* ---------------------------------------------------------------- results */}
+      <section className="space-y-3">
           <div className="card flex flex-wrap items-center gap-2 p-2">
             <div className="relative w-full min-w-0 sm:w-auto sm:flex-1">
               <svg className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
@@ -261,8 +262,8 @@ export function TicketDashboard() {
               />
             </div>
             <button
-              className={`btn-secondary xl:hidden ${filterCount ? "border-brand-500 text-brand-700" : ""}`}
-              onClick={() => setFiltersOpen((o) => !o)}
+              className={`btn-secondary ${filterCount ? "border-brand-500 text-brand-700" : ""}`}
+              onClick={() => setFiltersOpen(true)}
               aria-expanded={filtersOpen}
             >
               Filters{filterCount ? ` (${filterCount})` : ""}
@@ -427,8 +428,7 @@ export function TicketDashboard() {
               </div>
             </div>
           )}
-        </section>
-      </div>
+      </section>
     </div>
   );
 }
